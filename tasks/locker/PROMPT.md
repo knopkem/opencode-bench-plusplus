@@ -12,9 +12,9 @@ subcase; P1 and P2 are the real challenge.
 
 ## Budget and priorities
 
-- Aim for about **20 minutes** of work. The hard cap is **60 minutes**, with a
-  **5-minute** no-output timeout. Stop and write `COMPLETION.md` when you are
-  done or when time is nearly up.
+- You have up to **4 hours** of wall time (hard cap), with a **1-hour**
+  no-output timeout. Prioritise correctness over speed. Stop and write
+  `COMPLETION.md` when you are done or when time is nearly up.
 - Prioritise in this order: **P0** (the regression gate), then **P1** protocol and
   interaction behavior, then **P2** interrupted-publication, isolation and
   resource behavior.

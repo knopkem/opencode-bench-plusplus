@@ -1946,6 +1946,13 @@ def write_run_report(run_dir: Path, meta: dict, score: dict) -> None:
         + (f" ({meta['reasoning_effort']})" if meta.get("reasoning_effort") else ""),
         f"- goal: {meta['goal']}",
         f"- wall: {format_duration(meta['wall_s'])}",
+        "- budget: "
+        + (
+            f"{format_duration(meta['budget_wall_cap_s'])} wall / "
+            f"{format_duration(meta['budget_idle_timeout_s'])} idle"
+            if meta.get("budget_wall_cap_s") and meta.get("budget_idle_timeout_s")
+            else "unknown"
+        ),
         f"- compactions: {meta.get('compactions', 0)}",
         f"- watchdog: {meta['watchdog']}",
         f"- completion file: {meta['completion']}",
@@ -5815,8 +5822,8 @@ def make_parser() -> argparse.ArgumentParser:
     )
     run.add_argument("--reps", type=int, default=1)
     run.add_argument("--goal", choices=["speed", "quality", "balanced"], default="balanced")
-    run.add_argument("--timeout", type=int, default=60 * 60, help="hard wall timeout (default 60 min)")
-    run.add_argument("--idle-timeout", type=int, default=5 * 60, help="no-output timeout (default 5 min)")
+    run.add_argument("--timeout", type=int, default=4 * 60 * 60, help="hard wall timeout (default 4h)")
+    run.add_argument("--idle-timeout", type=int, default=60 * 60, help="no-output timeout (default 60 min)")
     run.add_argument("--dry-run", action="store_true")
     run.add_argument("--no-preflight", action="store_true")
     run.set_defaults(func=cmd_run)

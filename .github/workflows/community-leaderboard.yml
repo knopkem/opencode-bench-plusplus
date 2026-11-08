@@ -5,8 +5,10 @@ on:
     # Run on `opened` even without the label: submissions can be created
     # through a blank issue or `gh issue create` without `benchmark-result`,
     # and are adopted below when their body validates. Issues created by the
-    # issue form also emit `labeled`, so duplicates are collapsed by the
-    # concurrency group.
+    # issue form also emit `labeled`, but that event carries the creation
+    # timestamp (created_at == updated_at) and is skipped so only the paired
+    # `opened` run builds. The concurrency group still collapses any leftover
+    # duplicates.
     types: [opened, edited, reopened, closed, labeled, unlabeled]
   push:
     branches: [main]
@@ -35,9 +37,11 @@ jobs:
       github.event.action == 'opened' ||
       github.event.action == 'edited' ||
       github.event.action == 'reopened' ||
-      contains(github.event.issue.labels.*.name, 'benchmark-result') ||
-      (github.event.action == 'unlabeled' && github.event.label.name == 'benchmark-result') ||
-      github.event.label.name == 'hidden'
+      (github.event.action == 'labeled' &&
+        github.event.issue.created_at != github.event.issue.updated_at &&
+        (contains(github.event.issue.labels.*.name, 'benchmark-result') ||
+         github.event.label.name == 'hidden')) ||
+      (github.event.action == 'unlabeled' && github.event.label.name == 'benchmark-result')
     runs-on: ubuntu-latest
     environment:
       name: github-pages
