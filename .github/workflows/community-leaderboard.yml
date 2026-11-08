@@ -121,6 +121,7 @@ jobs:
       - name: Fetch open submissions
         env:
           GH_TOKEN: ${{ github.token }}
+          ISSUE_NUMBER: ${{ github.event.issue.number }}
         run: |
           gh issue list \
             --repo "$GITHUB_REPOSITORY" \
@@ -129,6 +130,31 @@ jobs:
             --limit 1000 \
             --json number,title,body,url,author,createdAt,updatedAt,labels \
             > "$RUNNER_TEMP/issues.json"
+
+          # Label-filtered issue lists can lag behind a label edit. Reconcile
+          # the triggering issue from its direct, current API representation so
+          # an adopted submission cannot be omitted (or an unlabeled one kept).
+          if [ "$GITHUB_EVENT_NAME" = "issues" ]; then
+            gh issue view "$ISSUE_NUMBER" \
+              --repo "$GITHUB_REPOSITORY" \
+              --json number,title,body,url,author,createdAt,updatedAt,labels,state \
+              > "$RUNNER_TEMP/triggering-issue.json"
+            python3 - <<'PY'
+          import json
+          import os
+          from pathlib import Path
+
+          temp = Path(os.environ["RUNNER_TEMP"])
+          issues_path = temp / "issues.json"
+          issues = json.loads(issues_path.read_text())
+          current = json.loads((temp / "triggering-issue.json").read_text())
+          issues = [item for item in issues if item.get("number") != current["number"]]
+          labels = {label.get("name") for label in current.get("labels") or []}
+          if current.get("state") == "OPEN" and "benchmark-result" in labels:
+              issues.append(current)
+          issues_path.write_text(json.dumps(issues, indent=2) + "\n")
+          PY
+          fi
 
       - name: Build public leaderboard
         run: |
