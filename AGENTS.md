@@ -46,7 +46,7 @@ Run from the repo root:
 - `./bench.py report` / `./bench.py leaderboard` — Locker-only local views.
 - `./bench.py preview --run RUN_ID` — run the built `bin/locker` server.
 - `./bench.py submit --run RUN_ID --print` — print a validated community JSON
-  block. With `--gh --repo knopkem/opencode-bench--`, create or update its
+  block. With `--gh --repo knopkem/opencode-bench-plusplus`, create or update its
   labeled issue.
 - `./bench.py site --issues issues.json --output docs` — render the public page
   locally from issue JSON. CI runs this for GitHub Pages.

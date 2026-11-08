@@ -1,6 +1,6 @@
 # Community result template
 
-The public [opencode-bench++ leaderboard](https://knopkem.github.io/opencode-bench--/)
+The public [opencode-bench++ leaderboard](https://knopkem.github.io/opencode-bench-plusplus/)
 is built from open GitHub issues labeled `benchmark-result`. Each issue must
 contain exactly one fenced `json` block with
 `"schema": "opencode-bench/result@1"`.
@@ -12,7 +12,7 @@ contain exactly one fenced `json` block with
 ./bench.py backfill --run RUN_ID   # fill effort/token metrics if artifacts remain
 ./bench.py submit --run RUN_ID --print
 # paste the output into the issue form, or:
-./bench.py submit --run RUN_ID --gh --repo knopkem/opencode-bench--
+./bench.py submit --run RUN_ID --gh --repo knopkem/opencode-bench-plusplus
 ```
 
 `submit` reads `runs/<run_id>/score.json`, strips local artifact paths, adds the

@@ -1,6 +1,6 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "$id": "https://github.com/knopkem/opencode-bench--/submissions/schema.json",
+  "$id": "https://github.com/knopkem/opencode-bench-plusplus/submissions/schema.json",
   "title": "opencode-bench++ community result",
   "description": "One completed local-model Locker run. The harness validates the Locker result and gate fields; community evidence remains self-reported unless verified.",
   "type": "object",

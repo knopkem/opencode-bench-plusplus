@@ -1,7 +1,7 @@
 # opencode-bench++
 
-[Live community leaderboard](https://knopkem.github.io/opencode-bench--/) ·
-[Submit a result](https://github.com/knopkem/opencode-bench--/issues/new?template=benchmark-result.yml)
+[Live community leaderboard](https://knopkem.github.io/opencode-bench-plusplus/) ·
+[Submit a result](https://github.com/knopkem/opencode-bench-plusplus/issues/new?template=benchmark-result.yml)
 
 **Locker** is a local-LLM benchmark for OpenCode models. One command gives a
 model an isolated Go object store, lets it implement and verify the protocol,
@@ -39,7 +39,7 @@ exits.
 ./bench.py backfill --all        # recompute effort/token metrics
 ./bench.py report                # table plus failing subcases
 ./bench.py submit --run RUN_ID --print  # JSON block for the issue form
-./bench.py submit --run RUN_ID --gh --repo knopkem/opencode-bench--
+./bench.py submit --run RUN_ID --gh --repo knopkem/opencode-bench-plusplus
 ./bench.py moderate --issue N --hide    # hide a community result
 python3 -m unittest discover -s tests
 ```
@@ -111,7 +111,7 @@ only; local `runs/` and `results-locker.csv` remain private.
 ./bench.py run --model provider/model
 ./bench.py backfill --run RUN_ID
 ./bench.py submit --run RUN_ID --print   # paste into the issue form
-./bench.py submit --run RUN_ID --gh --repo knopkem/opencode-bench--
+./bench.py submit --run RUN_ID --gh --repo knopkem/opencode-bench-plusplus
 ./bench.py site --issues issues.json --output docs
 ./bench.py moderate --issue N --hide
 ./bench.py moderate --issue N --show

@@ -22,11 +22,11 @@ body:
         Paste the printed JSON block below, or use:
 
         ```bash
-        ./bench.py submit --run RUN_ID --gh --repo knopkem/opencode-bench--
+        ./bench.py submit --run RUN_ID --gh --repo knopkem/opencode-bench-plusplus
         ```
 
         If you are an LLM agent, follow
-        [submissions/TEMPLATE.md](https://github.com/knopkem/opencode-bench--/blob/main/submissions/TEMPLATE.md):
+        [submissions/TEMPLATE.md](https://github.com/knopkem/opencode-bench-plusplus/blob/main/submissions/TEMPLATE.md):
         fill every field from the actual run, use `null` for unknown values,
         and do not invent hardware or timings. Keep exactly one fenced `json`
         block.
