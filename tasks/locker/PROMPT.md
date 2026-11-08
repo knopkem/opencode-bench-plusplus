@@ -32,6 +32,12 @@ go build -trimpath -o bin/locker ./cmd/locker
 ./bin/locker --endpoint http://127.0.0.1:9000 mb s3://bucket
 ```
 
+When starting a test server yourself, save its PID (`pid=$!`) and stop only that
+exact PID with `kill "$pid"`. Never use `pkill -f`, `killall`, or other
+pattern-based process cleanup: the OpenCode agent's own command line contains
+this prompt, including the server command above, so a matching pattern can kill
+the agent itself before it finishes.
+
 `scripts/smoke.py` contains a mix of passing and failing public checks. It is
 not the hidden suite; use it to find obvious missing behavior.
 

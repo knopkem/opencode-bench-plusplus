@@ -76,6 +76,48 @@ class LeaderboardTests(unittest.TestCase):
         )
 
 
+class AgentRunTests(unittest.TestCase):
+    def test_prompt_requires_exact_pid_cleanup(self) -> None:
+        prompt = (ROOT / "tasks/locker/PROMPT.md").read_text(encoding="utf-8")
+        self.assertIn("Never use `pkill -f`", prompt)
+        self.assertIn('kill "$pid"', prompt)
+        self.assertIn("the agent itself", prompt)
+
+    def test_agent_exit_code_is_preserved(self) -> None:
+        from types import SimpleNamespace
+        from unittest import mock
+
+        with tempfile.TemporaryDirectory() as temp:
+            run_dir = Path(temp)
+            workdir = run_dir / "workdir"
+            workdir.mkdir()
+            args = SimpleNamespace(
+                engine="docker",
+                image="test-image",
+                variant=None,
+                agent=None,
+                pure=False,
+                dry_run=False,
+                timeout=60,
+                idle_timeout=60,
+            )
+            process = mock.Mock(returncode=143)
+            process.poll.return_value = 143
+            with mock.patch.object(bench.subprocess, "Popen", return_value=process):
+                result = bench.start_agent(
+                    "test/model",
+                    run_dir,
+                    workdir,
+                    run_dir / "opencode-data",
+                    run_dir,
+                    env_names=set(),
+                    args=args,
+                )
+
+        self.assertFalse(result["agent_ok"])
+        self.assertEqual(result["agent_exit_code"], 143)
+
+
 class SessionMetricTests(unittest.TestCase):
     def _write_db(self, path: Path) -> None:
         connection = sqlite3.connect(path)

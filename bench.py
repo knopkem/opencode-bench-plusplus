@@ -202,6 +202,7 @@ CSV_FIELDS = [
     *EFFORT_FIELDS,
     "files_changed",
     "agent_ok",
+    "agent_exit_code",
     "report",
 ]
 
@@ -1273,6 +1274,7 @@ def start_agent(
             "watchdog": "dry-run",
             "completion": False,
             "agent_ok": True,
+            "agent_exit_code": None,
             "self_test_runs": 0,
         }
 
@@ -1341,6 +1343,7 @@ def start_agent(
         "watchdog": watchdog,
         "completion": (workdir / "COMPLETION.md").exists(),
         "agent_ok": proc.returncode == 0,
+        "agent_exit_code": proc.returncode,
         "self_test_runs": self_tests,
     }
 
@@ -1960,6 +1963,7 @@ def write_run_report(run_dir: Path, meta: dict, score: dict) -> None:
         f"- steps: {meta.get('steps', 0)}",
         f"- files changed: {meta.get('files_changed', 0)}",
         f"- agent exit ok: {meta['agent_ok']}",
+        f"- agent exit code: {meta.get('agent_exit_code', 'unknown')}",
         f"- build: {'ok' if meta['build_ok'] else 'failed'}",
         f"- typecheck: {'ok' if meta['typecheck_ok'] else 'failed'}",
         f"- quality: {score['quality']:.3f}",
@@ -2095,6 +2099,7 @@ def print_summary(meta: dict, score: dict) -> None:
         f"  outcome {meta.get('outcome', 'unknown')}"
         f"   steps {meta.get('steps', 0)}"
         f"   files changed {meta.get('files_changed', 0)}"
+        f"   agent exit {meta.get('agent_exit_code', 'unknown')}"
     )
     if meta.get("think_share") is not None:
         print(
@@ -2384,6 +2389,7 @@ def run_one(model: str, *, rep: int, args: argparse.Namespace, variant: str | No
         **metrics,
         "files_changed": files_changed,
         "agent_ok": agent["agent_ok"],
+        "agent_exit_code": agent["agent_exit_code"],
         "self_test_runs": (
             metrics.get("self_test_runs")
             if metrics.get("self_test_runs") is not None
