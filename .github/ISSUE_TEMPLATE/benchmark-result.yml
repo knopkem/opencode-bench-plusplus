@@ -1,27 +1,35 @@
 name: Benchmark result
-description: Submit a completed opencode-bench run to the live community leaderboard.
+description: Submit a completed local-model Locker run to the opencode-bench++ leaderboard.
 title: "[Result] "
 labels: ["benchmark-result"]
 body:
   - type: markdown
     attributes:
       value: |
-        Submit **one completed run**. The page is built from open issues labeled
-        `benchmark-result`; edits are re-read and the page is rebuilt automatically.
+        Submit **one completed Locker run**. The page is built from open issues
+        labeled `benchmark-result`; edits are re-read and the page rebuilds
+        automatically. After a Locker suite update, regenerate the embedded
+        skeleton from the current manifest with `./bench.py submit --template`.
 
-        The preferred method is:
+        Preferred:
 
         ```bash
+        ./bench.py run --model provider/model
+        ./bench.py backfill --run RUN_ID
         ./bench.py submit --run RUN_ID --print
         ```
 
-        Paste the printed JSON block below, or use `./bench.py submit --run RUN_ID --gh`
-        to create this issue directly.
+        Paste the printed JSON block below, or use:
+
+        ```bash
+        ./bench.py submit --run RUN_ID --gh --repo knopkem/opencode-bench--
+        ```
 
         If you are an LLM agent, follow
-        [submissions/TEMPLATE.md](https://github.com/knopkem/opencode-bench/blob/main/submissions/TEMPLATE.md):
-        fill fields from the actual run, use `null` for unknown values, and do not
-        invent hardware or timings. Keep exactly one fenced `json` block.
+        [submissions/TEMPLATE.md](https://github.com/knopkem/opencode-bench--/blob/main/submissions/TEMPLATE.md):
+        fill every field from the actual run, use `null` for unknown values,
+        and do not invent hardware or timings. Keep exactly one fenced `json`
+        block.
 
   - type: textarea
     id: result
@@ -38,13 +46,19 @@ body:
           "harness": {
             "commit": null,
             "opencode_version": null,
-            "suite": "spriteforge-lite",
-            "hidden_tests": {"P0": 5, "P1": 9, "P2": 6}
+            "suite": "locker",
+            "suite_version": "locker-v5",
+            "fixture_seed": 20261106,
+            "hidden_tests": {
+              "P0": 3,
+              "P1": 7,
+              "P2": 6
+            }
           },
           "model": {
             "ref": "provider/model",
             "name": null,
-            "provider_type": "unknown",
+            "provider_type": "local",
             "params_b": null,
             "quantization": null,
             "weights_gb": null,
@@ -53,63 +67,30 @@ body:
           "run": {
             "variant": "default",
             "thinking": "unknown",
-            "reasoning_effort": null,
-            "rep": 1,
-            "outcome": "complete",
-            "wall_s": null,
-            "span_s": null,
-            "agent_s": null,
-            "ttft_s": null,
-            "think_s": null,
-            "output_s": null,
-            "tool_s": null,
-            "other_s": null,
-            "tool_shell_s": null,
-            "tool_write_s": null,
-            "tool_read_s": null,
-            "tool_other_s": null,
-            "think_share": null,
-            "output_share": null,
-            "tool_share": null,
-            "ttft_share": null,
-            "other_share": null,
-            "self_test_share": null,
-            "wall_ex_self_test_s": null,
-            "self_test_s": null,
-            "self_test_runs": 0,
-            "self_test_failures": 0,
-            "build_tool_s": null,
-            "dev_tool_s": null,
-            "retries": 0,
-            "retry_s": 0,
+            "wall_s": 0,
             "compactions": 0,
+            "outcome": null,
             "build_ok": false,
             "typecheck_ok": false,
             "test_ok": false,
+            "result_valid": false,
+            "gate_ok": false,
+            "regressions": 0,
             "counts": {
-              "P0": {"pass": 0, "total": 5},
-              "P1": {"pass": 0, "total": 9},
-              "P2": {"pass": 0, "total": 6}
+              "P0": {"pass": 0, "total": 3},
+              "P1": {"pass": 0, "total": 7},
+              "P2": {"pass": 0, "total": 5}
             },
-            "quality": null,
+            "tier_cases": {
+              "P1": {"pass": 0, "total": 42, "scored_pass": 0, "scored_total": 40},
+              "P2": {"pass": 0, "total": 23, "scored_pass": 0, "scored_total": 18}
+            },
+            "subcases": {"pass": 0, "total": 65},
+            "headroom": {"pass": 0, "total": 58},
+            "quality": 0.0,
             "eligible": false,
             "steps": 0,
-            "input_tokens": null,
-            "output_tokens": null,
-            "reasoning_tokens": null,
-            "cache_read_tokens": null,
-            "cache_write_tokens": null,
-            "compaction_tokens": null,
-            "total_tokens": null,
-            "max_request_tokens": null,
-            "mean_request_tokens": null,
-            "gen_tokens_per_s": null,
-            "gen_tokens_per_s_median": null,
-            "tokens_per_step": null,
-            "cache_hit_rate": null,
-            "cost_usd": null,
-            "hardware": null,
-            "notes": null
+            "hardware": null
           },
           "evidence": {
             "level": "self-reported",
@@ -127,5 +108,5 @@ body:
     attributes:
       label: Confirmation
       options:
-        - label: This run used the unmodified current hidden test suite and I did not edit score.json.
+        - label: This run used the unmodified current Locker suite and I did not edit score.json.
           required: true

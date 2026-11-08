@@ -1,8 +1,8 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "$id": "https://github.com/knopkem/opencode-bench/submissions/schema.json",
-  "title": "opencode-bench community result",
-  "description": "One completed opencode-bench run. Derived fields are revalidated and recomputed by bench.py; CI owns submitter/issue metadata and the evidence level.",
+  "$id": "https://github.com/knopkem/opencode-bench--/submissions/schema.json",
+  "title": "opencode-bench++ community result",
+  "description": "One completed local-model Locker run. The harness validates the Locker result and gate fields; community evidence remains self-reported unless verified.",
   "type": "object",
   "required": ["schema", "run_id", "started_at", "harness", "model", "run", "evidence"],
   "additionalProperties": true,
@@ -20,7 +20,7 @@
     },
     "harness": {
       "type": "object",
-      "required": ["suite", "hidden_tests"],
+      "required": ["suite", "suite_version", "fixture_seed", "hidden_tests"],
       "additionalProperties": true,
       "properties": {
         "commit": {
@@ -31,16 +31,23 @@
           "type": ["string", "null"]
         },
         "suite": {
+          "const": "locker"
+        },
+        "suite_version": {
           "type": "string",
           "minLength": 1
+        },
+        "fixture_seed": {
+          "type": "integer",
+          "minimum": 0
         },
         "hidden_tests": {
           "type": "object",
           "required": ["P0", "P1", "P2"],
           "additionalProperties": false,
           "properties": {
-            "P0": {"const": 5},
-            "P1": {"const": 9},
+            "P0": {"const": 3},
+            "P1": {"const": 7},
             "P2": {"const": 6}
           }
         }
@@ -54,7 +61,7 @@
         "ref": {"type": "string", "minLength": 1},
         "name": {"type": ["string", "null"]},
         "provider_type": {
-          "enum": ["local", "cloud", "unknown", null]
+          "const": "local"
         },
         "params_b": {"type": ["number", "null"], "minimum": 0},
         "quantization": {"type": ["string", "null"]},
@@ -71,7 +78,15 @@
         "build_ok",
         "typecheck_ok",
         "test_ok",
+        "result_valid",
+        "gate_ok",
+        "regressions",
         "counts",
+        "tier_cases",
+        "subcases",
+        "headroom",
+        "quality",
+        "eligible",
         "compactions"
       ],
       "additionalProperties": true,
@@ -113,6 +128,9 @@
         "build_ok": {"type": "boolean"},
         "typecheck_ok": {"type": "boolean"},
         "test_ok": {"type": "boolean"},
+        "result_valid": {"type": "boolean"},
+        "gate_ok": {"type": "boolean"},
+        "regressions": {"type": "integer", "minimum": 0},
         "counts": {
           "type": "object",
           "required": ["P0", "P1", "P2"],
@@ -123,8 +141,11 @@
             "P2": {"$ref": "#/$defs/count"}
           }
         },
-        "quality": {"type": ["number", "null"], "minimum": 0, "maximum": 1},
-        "eligible": {"type": ["boolean", "null"]},
+        "tier_cases": {"type": "object"},
+        "subcases": {"$ref": "#/$defs/count"},
+        "headroom": {"$ref": "#/$defs/count"},
+        "quality": {"type": "number", "minimum": 0, "maximum": 1},
+        "eligible": {"type": "boolean"},
         "steps": {"type": ["integer", "null"], "minimum": 0},
         "input_tokens": {"type": ["integer", "null"], "minimum": 0},
         "output_tokens": {"type": ["integer", "null"], "minimum": 0},

@@ -1,8 +1,8 @@
 # AGENTS.md
 
-This branch (`hard_task`) holds the **Locker** hard-task benchmark. SpriteForge
-and its community leaderboard remain the `main`-branch suite; do not wire Locker
-submissions or CI until the task is calibrated.
+**opencode-bench++** is the standalone public **Locker** benchmark for local
+OpenCode models. Its community leaderboard is active and is built from labeled
+GitHub issues in this repository.
 
 `HARD-TASK-V4-PLAN.md` is the implemented, frozen build record for the
 `locker-v4` hardening (batch, faults, histories, mutants). The current
@@ -21,7 +21,10 @@ are the v5 catalog.
   `manifest.json`, and `seed-baseline.json`, the frozen untouched-seed result
   used to normalise quality. Mount the directory only after the agent exits.
 - `docker/locker.Dockerfile` is the lean Ubuntu + Go + Python + OpenCode image.
-- `tests/test_bench.py` covers leaderboard metrics and Locker scoring.
+- `submissions/` and `.github/` define the public issue schema/template and the
+  GitHub Pages community leaderboard workflow.
+- `tests/test_bench.py` covers leaderboard metrics, Locker scoring and
+  community-submission validation.
 - `runs/`, `results-locker.csv`, `report-locker.md`, `locker-leaderboard.html`
   and `docs/` are generated artifacts. Do not hand-edit per-run workdirs or
   generated reports; fix the source and regenerate.
@@ -40,10 +43,15 @@ Run from the repo root:
   `runs/<run_id>/workdir` with the current suite.
 - `./bench.py backfill --all` — recompute effort/token metrics from
   `agent.log` and `opencode-data/opencode.db`.
-- `./bench.py report` / `./bench.py leaderboard` — Locker-only views.
+- `./bench.py report` / `./bench.py leaderboard` — Locker-only local views.
 - `./bench.py preview --run RUN_ID` — run the built `bin/locker` server.
-- `./bench.py submit` / `site` / `moderate` are SpriteForge-era tooling; do not
-  use them to publish Locker results before calibration.
+- `./bench.py submit --run RUN_ID --print` — print a validated community JSON
+  block. With `--gh --repo knopkem/opencode-bench--`, create or update its
+  labeled issue.
+- `./bench.py site --issues issues.json --output docs` — render the public page
+  locally from issue JSON. CI runs this for GitHub Pages.
+- `./bench.py moderate --issue N --hide| --show` — withdraw or restore a public
+  issue entry.
 
 `docker info` must succeed for build/run/check/rescore; `check` and `models`
 also need the `opencode` CLI. `report`, `leaderboard`, `backfill` and the unit
@@ -57,8 +65,9 @@ Metric/scoring regression tests: `python3 -m unittest discover -s tests`.
 - `tasks/locker/tests/manifest.json` is the source of truth: 16 families,
   P0 3 / P1 7 / P2 6 families, and 73 fixed subcases P0 8 / P1 42 / P2 23.
 - `EXPECTED = {"P0": 3, "P1": 7, "P2": 6}` in `bench.py` counts **families**.
-  Changing the catalog requires updating the manifest, `EXPECTED`, prompt and
-  docs together; earlier results become non-comparable.
+  Changing the catalog requires updating the manifest, `EXPECTED`, prompt,
+  submission schema/template/example, issue form and docs together; earlier
+  results become non-comparable.
 - `tasks/locker/tests/seed-baseline.json` records the untouched seed's pass/fail
   for every subcase. P0 is only an eligibility gate and is never scored.
   Every seed-passing subcase is a regression gate: losing one makes the run
@@ -76,6 +85,10 @@ Metric/scoring regression tests: `python3 -m unittest discover -s tests`.
 - The hidden suite runs only against the built `bin/locker`, with
   `--network none`. It invokes the binary over HTTP and the CLI; it never
   imports packages or inspects the data format.
+- Community submissions carry the harness-produced `quality`, `eligible`,
+  `gate_ok`, `regressions`, `result_valid`, `subcases` and `headroom` fields.
+  Validate their consistency; never recompute seed-normalised quality from
+  family counts alone.
 - Hidden tests and the reference are mounted only after the agent exits. Never
   copy either into the seed, `PROMPT.md`, the image, or an agent workdir.
 
@@ -126,6 +139,8 @@ Metric/scoring regression tests: `python3 -m unittest discover -s tests`.
   performance case reads `VmHWM` from `/proc/<pid>/status`.
 - For harness changes: `./bench.py check`,
   `python3 -m unittest discover -s tests`, and a rescore against the reference.
+  For submission changes, also validate `submissions/examples/issue-1.json` and
+  render `tests/fixtures/issues.json` through `bench.py site` before pushing.
 
 ## Effort metrics
 

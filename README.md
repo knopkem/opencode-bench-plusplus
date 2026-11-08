@@ -1,147 +1,175 @@
-# opencode-bench — Locker
+# opencode-bench++
 
-This branch (`hard_task`) is the **Locker** hard-task benchmark: a local Go
-object store with an HTTP API, CLI, multipart state transitions, range and
-conditional requests, concurrent publication and process-kill recovery.
+[Live community leaderboard](https://knopkem.github.io/opencode-bench--/) ·
+[Submit a result](https://github.com/knopkem/opencode-bench--/issues/new?template=benchmark-result.yml)
 
-SpriteForge and its community leaderboard remain the `main`-branch suite.
-Locker has its own results file and leaderboard, and no community submission
-workflow until the task is calibrated.
+**Locker** is a local-LLM benchmark for OpenCode models. One command gives a
+model an isolated Go object store, lets it implement and verify the protocol,
+then builds the result and runs a hidden black-box suite.
+
+There is no model list in this repo. `bench.py` reads the local `opencode`
+configuration, so local providers such as LM Studio, llama.cpp and MLX appear
+automatically with your own hardware and variants.
 
 ## What the model does
 
-Each run copies `tasks/locker/seed/` into a fresh workdir, adds
-`tasks/locker/PROMPT.md` as `PROMPT.md`, and gives the model one task: implement
-the documented storage and protocol guarantees in the existing Go service.
-The seed is a working v0 that passes P0; it is deliberately naive (direct
-writes, in-place metadata, no locking, no Range/conditional handling, 501
-multipart, simple listing, read-all uploads).
+Each run copies `tasks/locker/seed/` into a fresh workdir and adds
+`tasks/locker/PROMPT.md` as `PROMPT.md`. The seed is a working but naive Go
+HTTP object store: direct writes, in-place metadata, no locking, no
+Range/conditional handling, no multipart support and read-all uploads.
 
-The model may restructure the storage layer but must keep the CLI/HTTP contract.
-The hidden suite is black-box and is mounted only after the agent exits.
+The model must preserve the CLI/HTTP contract while implementing durability,
+concurrency, multipart state transitions, listings, batching and streaming
+within the frozen limits. The hidden suite is mounted only after the agent
+exits.
 
 ## Quick start
 
 ```bash
 ./bench.py build                 # build the Locker image once
-./bench.py check                 # prompt, seed, manifest, limits, image
+./bench.py check                 # prompt, seed, manifest, limits and image
 ./bench.py models --provider NAME
 ./bench.py run --model provider/model
 ./bench.py run --model provider/model --variant all --keep-going
-./bench.py run --model provider/model --timeout 3600 --idle-timeout 300 --reps 2
 ./bench.py status
 ./bench.py preview --run RUN_ID  # run the built bin/locker server
 ./bench.py leaderboard           # serve + open locker-leaderboard.html
-./bench.py leaderboard --write   # write the file only
+./bench.py leaderboard --write   # write the local page only
 ./bench.py rescore --run RUN_ID  # rebuild + rerun the hidden suite
 ./bench.py backfill --all        # recompute effort/token metrics
 ./bench.py report                # table plus failing subcases
+./bench.py submit --run RUN_ID --print  # JSON block for the issue form
+./bench.py submit --run RUN_ID --gh --repo knopkem/opencode-bench--
+./bench.py moderate --issue N --hide    # hide a community result
 python3 -m unittest discover -s tests
 ```
 
-Docker/OrbStack must be running (`docker info`). `--engine podman` uses the same
-CLI shape.
+Docker/OrbStack must be running (`docker info`). `--engine podman` uses the
+same CLI shape.
 
-## Budget and grading
+## Grading
 
-The prompt asks for roughly 20 minutes of work, with an 60-minute hard cap and
-a 5-minute idle timeout. The model gets the same seed, toolchain and time
-budget every run.
+Locker uses seed-normalised scoring:
 
-- P0 is a regression gate and is neither reported nor scored.
-- The untouched seed's passing subcases are also a regression gate: losing one
-  makes the run ineligible, and they earn no quality credit.
-- P1 and P2 are scored only on the subcases the seed fails. Family credit is
-  passed seed-failing subcases divided by the fixed seed-failing total. A
-  family the seed passes completely is a gate and is not scored.
-- Quality is the mean credit over the families that still have headroom. A run
-  that changes nothing scores `0.0`; passing every subcase scores `1.0`.
-- Eligible = successful build, every P0 subcase passed, no seed-passing
-  subcase regressed, quality ≥ 0.80.
-- The seed baseline is `tasks/locker/tests/seed-baseline.json` (15/73 subcases:
-  P0 8, P1 2, P2 5; 12 scored families, 58 scored subcases).
+- P0 is a regression gate and is not scored.
+- Every subcase the untouched seed passes is also a regression gate.
+- Quality is mean family credit over P1/P2 families that have seed-failing
+  subcases. A completely saturated family is a gate, not a scored family.
+- The unchanged seed therefore scores `0.0`; passing all challenge subcases
+  scores `1.0`.
+- Eligible means a valid suite result, successful build, all P0 subcases, no
+  baseline regressions and quality at least `0.80`.
 
-The hidden manifest is `tasks/locker/tests/manifest.json`: 16 families,
-73 subcases (P0 8 / P1 42 / P2 23), suite `locker-v5`, fixture seed
-`20261106`.
+The frozen manifest is `tasks/locker/tests/manifest.json`: suite `locker-v5`,
+fixture seed `20261106`, 16 families and 73 subcases
+(P0 8 / P1 42 / P2 23). Twelve P1/P2 families and 58 seed-failing subcases
+have scoring headroom.
 
-## Resource limits
+## Test families
+
+| Family | Brief purpose |
+|---|---|
+| `p0.cli` | CLI bucket/object round-trip, cleanup and errors. |
+| `p0.http` | Basic HTTP CRUD, headers and missing/empty objects. |
+| `p0.restart` | Buckets, Unicode keys and metadata survive restart. |
+| `p1.range` | Closed/open/bounded byte ranges remain correct after replacement. |
+| `p1.conditional` | ETag/date validators, precedence and restart semantics. |
+| `p1.multipart` | Upload lifecycle, stale retries, aborts, races and parameter errors. |
+| `p1.listing` | Pagination, grouping, tokens across restart, list type and limits. |
+| `p1.concurrency` | Coherent versions, no lost writes, progress and PUT/DELETE churn. |
+| `p1.batch` | Atomic same-bucket batches, ordering, preconditions and concurrency. |
+| `p1.histories` | Generated object/multipart/listing/restart/concurrent histories. |
+| `p2.overwrite` | Interrupted PUTs publish coherently and recover from kills. |
+| `p2.multipart` | Multipart publication survives crashes and cross-feature reads. |
+| `p2.isolation` | Key identity, bucket isolation and traversal containment. |
+| `p2.perf` | 128 MiB streaming PUT/GET/range stays within the server RSS cap. |
+| `p2.batch` | Interrupted and acknowledged batches are all-or-none and clean up. |
+| `p2.faults` | Full-disk writes fail cleanly, roll back and release space. |
+
+## Frozen limits
 
 | Limit | Value |
-|---|---|
-| Streaming fixture | 134,217,728 bytes (128 MiB) |
-| Server high-water RSS cap | 100,663,296 bytes (96 MiB), Linux `VmHWM` |
+|---|---:|
+| Streaming fixture | 128 MiB |
+| Server high-water RSS cap | 96 MiB |
 | Large PUT + GET + range deadline | 180 s |
-| Progress deadline during a stalled upload | 10 s |
+| Stalled-upload progress deadline | 10 s |
 | Individual request deadline | 60 s |
 | Startup/readiness deadline | 15 s |
 | Bounded crash trials | 6 |
-| Maximum operations in one batch | 32 |
-| Data filesystem for full-disk cases | 33,554,432 bytes (32 MiB) |
-| Oversized write on that filesystem | 50,331,648 bytes (48 MiB) |
+| Maximum batch operations | 32 |
+| Fault-test filesystem | 32 MiB |
+| Oversized fault-test write | 48 MiB |
 
-The RSS figure is about the server process, not the Python test client.
+## Community leaderboard
+
+The public page is built from open issues labeled `benchmark-result` and is
+deployed by `.github/workflows/community-leaderboard.yml`. It reads issue JSON
+only; local `runs/` and `results-locker.csv` remain private.
+
+```bash
+./bench.py run --model provider/model
+./bench.py backfill --run RUN_ID
+./bench.py submit --run RUN_ID --print   # paste into the issue form
+./bench.py submit --run RUN_ID --gh --repo knopkem/opencode-bench--
+./bench.py site --issues issues.json --output docs
+./bench.py moderate --issue N --hide
+./bench.py moderate --issue N --show
+```
+
+The canonical format is in [`submissions/TEMPLATE.md`](submissions/TEMPLATE.md),
+with the JSON schema and a filled local-model example under `submissions/`.
+Submissions are self-reported unless a maintainer adds `verified`. `hidden`,
+closing an issue or removing `benchmark-result` withdraws it from the page.
+
+Local LLM results should include the provider/model reference, a concise
+hardware line, quantization or parameter count when known, variant/thinking
+state, quality, wall/work time, request/token metrics and retries. Wall time
+and tok/s remain hardware-dependent.
 
 ## Artifacts
 
 Generated and ignored by git:
 
-- `runs/<run_id>/` — workdir, `agent.log`, `build.log`, `test.log`,
-  `results.json`, `score.json`, `report.md`
+- `runs/<run_id>/` — workdir, logs, `results.json`, `score.json`, `report.md`
 - `results-locker.csv`
 - `report-locker.md`
 - `locker-leaderboard.html`
+- `docs/` — generated public page
 
-`runs/` may also contain SpriteForge-era runs from `main`; the Locker CSV only
-contains runs scored by this branch's harness.
-
-## Hidden suite
+## Hidden-suite validation
 
 ```bash
-# Reference validation, from the repo root:
 cd tasks/locker/reference
 go test ./...
 go build -trimpath -o bin/locker ./cmd/locker
 cd ../../..
 
-# Run the complete 73-case suite in the pinned Linux image with the frozen
-# 32 MiB scratch filesystem (see AGENTS.md for the exact Docker invocation).
-# A run without p2.faults can use run.py directly on a development host.
-
-# Author-only diagnostic (result is marked diagnostic and is not ingestible):
-python3 tasks/locker/tests/run.py --binary ... \
-  --manifest tasks/locker/tests/manifest.json \
-  --family p1.concurrency --output /tmp/locker-diagnostic.json
-
-# Oracle tests and injected-fault sensitivity controls:
 python3 -m unittest discover -s tasks/locker/tests -p 'test_*.py'
 python3 tasks/locker/tests/negative_controls.py \
   --binary tasks/locker/reference/bin/locker \
   --scratch /scratch
 ```
 
-The reference and hidden tests are never mounted into an agent workdir.
-
-## Model selection
-
-`./bench.py models` prints a provider summary from the local `opencode models`.
-Use `--provider NAME` to list one provider and `--all` to print every model
-reference. `run` with no `--model` asks for a provider, then shows a numbered
-menu. Variants, thinking levels and API keys come from the local OpenCode
-config, not this repo.
+Use the pinned Linux image and a 32 MiB `/scratch` tmpfs for the complete
+73-case suite, especially `p2.faults`; see `AGENTS.md` for the exact
+invocation. Author-only `--family` runs are diagnostic and are never accepted
+as submissions.
 
 ## Repository map
 
 ```text
-bench.py                         harness and scoring
+bench.py                         harness, scoring and leaderboard
 docker/locker.Dockerfile         Ubuntu 24.04 + Go + Python + OpenCode
 tasks/locker/PROMPT.md           candidate-visible contract
 tasks/locker/seed/               candidate-visible naive v0
 tasks/locker/reference/          author-only complete implementation
-tasks/locker/tests/              hidden suite, manifest, oracles, controls
-tasks/locker/CALIBRATION.md      author validation evidence and pending calibration
+tasks/locker/tests/              hidden suite, manifest, oracles and controls
+submissions/                     public result schema, template and example
+.github/                         issue form and community Pages workflow
+tasks/locker/CALIBRATION.md      local-model validation evidence
 tests/test_bench.py              harness metric/scoring regression tests
 ```
 
-See `AGENTS.md` for invariants and validation gates. See `HARD-TASK-PLAN.md`
-for the design rationale and calibration plan.
+See `AGENTS.md` for invariants and validation gates. See
+`HARD-TASK-V4-PLAN.md` and `HARD-TASK-PLAN.md` for historical design records.

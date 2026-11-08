@@ -3,7 +3,7 @@
     "number": 2,
     "title": "[Result] invalid",
     "body": "```json\n{\"schema\":\"opencode-bench/result@1\",\"run_id\":\"bad\"}\n```\n",
-    "url": "https://github.com/knopkem/opencode-bench/issues/2",
+    "url": "https://github.com/knopkem/opencode-bench--/issues/2",
     "author": {
       "login": "tester"
     },

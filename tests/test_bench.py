@@ -210,6 +210,122 @@ class SessionMetricTests(unittest.TestCase):
         self.assertAlmostEqual(usage["gen_tokens_per_s_median"], 75.0, places=6)
 
 
+class LockerSubmissionTests(unittest.TestCase):
+    def setUp(self) -> None:
+        self.manifest = bench.load_locker_manifest()
+        self.baseline = bench.load_seed_baseline(self.manifest)
+
+    def _all_pass_tests(self) -> dict[str, dict[str, bool]]:
+        return {
+            family["id"]: {case: True for case in family["cases"]}
+            for family in self.manifest["families"]
+        }
+
+    def _meta_from_score(self, tests: dict[str, dict[str, bool]]) -> dict:
+        score = bench.score_run(
+            tests,
+            {"build_ok": True},
+            goal="quality",
+            manifest=self.manifest,
+            baseline=self.baseline,
+        )
+        return {
+            "run_id": "20261108T120000Z-local-test-default-r1",
+            "timestamp": "20261108T120000Z",
+            "model": "local/test-model",
+            "provider": "local",
+            "variant": "default",
+            "thinking": "unknown",
+            "reasoning_effort": None,
+            "wall_s": 1200.0,
+            "compactions": 0,
+            "outcome": "complete",
+            "steps": 40,
+            "counts": score["counts"],
+            "families": score["families"],
+            "tier_cases": bench.tier_case_counts(score),
+            "subcases": score["subcases"],
+            "headroom": score["headroom"],
+            "gate_ok": score["gate_ok"],
+            "regressions": score["regressions"],
+            "result_valid": score["result_valid"],
+            "quality": score["quality"],
+            "eligible": score["eligible"],
+            "fatal": score["fatal"],
+            "build_ok": True,
+            "typecheck_ok": True,
+            "test_ok": score["test_ok"] if "test_ok" in score else score["eligible"],
+            "self_test_runs": 0,
+            "self_test_failures": 0,
+        }
+
+    def test_provider_type_classification(self) -> None:
+        self.assertEqual(bench.provider_type_of("strata/model"), "local")
+        self.assertEqual(bench.provider_type_of("lmstudio/model"), "local")
+        self.assertEqual(bench.provider_type_of("custom-local/model"), "local")
+        self.assertEqual(bench.provider_type_of("deepseek/model"), "cloud")
+
+    def test_submission_totals_match_seed_baseline(self) -> None:
+        totals = bench.locker_submission_totals(self.manifest, self.baseline)
+        self.assertEqual(
+            totals["counts"],
+            {
+                "P0": {"pass": 0, "total": 3},
+                "P1": {"pass": 0, "total": 7},
+                "P2": {"pass": 0, "total": 5},
+            },
+        )
+        self.assertEqual(totals["subcases"], {"pass": 0, "total": 65})
+        self.assertEqual(totals["headroom"], {"pass": 0, "total": 58})
+
+    def test_all_pass_submission_validates(self) -> None:
+        submission = bench.submission_from_score(self._meta_from_score(self._all_pass_tests()))
+        errors = bench.validate_submission(submission)
+        self.assertEqual(errors, [])
+        self.assertEqual(submission["run"]["quality"], 1.0)
+        self.assertTrue(submission["run"]["eligible"])
+        self.assertTrue(submission["run"]["test_ok"])
+
+    def test_noop_submission_is_not_eligible(self) -> None:
+        submission = bench.submission_from_score(self._meta_from_score(self.baseline))
+        errors = bench.validate_submission(submission)
+        self.assertEqual(errors, [])
+        self.assertEqual(submission["run"]["quality"], 0.0)
+        self.assertFalse(submission["run"]["eligible"])
+        self.assertFalse(submission["run"]["test_ok"])
+
+    def test_partial_p0_family_credit_is_preserved(self) -> None:
+        meta = self._meta_from_score(self._all_pass_tests())
+        first_p0 = next(family for family in meta["families"] if family["tier"] == "P0")
+        first_p0["passed"] = first_p0["total"] - 1
+        meta["fatal"] = 1
+        meta["gate_ok"] = False
+        meta["eligible"] = False
+        meta["test_ok"] = False
+        submission = bench.submission_from_score(meta)
+        self.assertEqual(submission["run"]["counts"]["P0"], {"pass": 2, "total": 3})
+        self.assertEqual(bench.validate_submission(submission), [])
+
+    def test_inconsistent_eligibility_is_rejected(self) -> None:
+        submission = bench.submission_from_score(self._meta_from_score(self._all_pass_tests()))
+        submission["run"]["quality"] = 0.6
+        errors = bench.validate_submission(submission)
+        self.assertIn("run.eligible does not match Locker result/gate fields", errors)
+
+    def test_cloud_provider_is_rejected(self) -> None:
+        submission = bench.submission_from_score(self._meta_from_score(self._all_pass_tests()))
+        submission["model"]["provider_type"] = "cloud"
+        errors = bench.validate_submission(submission)
+        self.assertIn("model.provider_type must be local for opencode-bench++", errors)
+
+    def test_fixture_example_validates(self) -> None:
+        issues = json.loads((ROOT / "tests/fixtures/issues.json").read_text())
+        data, errors = bench.extract_result_block(issues[0]["body"])
+        self.assertIsNotNone(data)
+        self.assertEqual(errors, [])
+        self.assertEqual(bench.validate_submission(data), [])
+
+
 class LockerScoringTests(unittest.TestCase):
     def setUp(self) -> None:
         self.manifest = bench.load_locker_manifest()

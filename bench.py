@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""opencode-bench: one-command build-and-play benchmark for OpenCode models.
+"""opencode-bench++: one-command local-model Locker benchmark for OpenCode.
 
 Usage:
     ./bench.py models
@@ -84,6 +84,8 @@ DOCS_DIR = ROOT / "docs"
 SUBMISSION_SCHEMA = "opencode-bench/result@1"
 SUBMISSION_SCHEMA_PATH = SUBMISSIONS_DIR / "schema.json"
 SUBMISSION_TEMPLATE_PATH = SUBMISSIONS_DIR / "TEMPLATE.md"
+PUBLIC_REPO = "knopkem/opencode-bench--"
+PUBLIC_REPO_URL = f"https://github.com/{PUBLIC_REPO}"
 BENCHMARK_LABEL = "benchmark-result"
 HIDDEN_LABEL = "hidden"
 VERIFIED_LABEL = "verified"
@@ -215,6 +217,25 @@ def slug(value: str) -> str:
 
 def provider_of(model: str) -> str:
     return model.split("/", 1)[0] if "/" in model else model
+
+
+def provider_type_of(model: object) -> str:
+    """Classify known cloud providers; opencode-bench++ defaults to local."""
+    provider = provider_of(str(model or "")).lower()
+    cloud_names = {
+        "anthropic",
+        "azure",
+        "bedrock",
+        "deepseek",
+        "gemini",
+        "google",
+        "groq",
+        "openai",
+        "openrouter",
+    }
+    if provider in cloud_names:
+        return "cloud"
+    return "local"
 
 
 def format_duration(seconds: float | str) -> str:
@@ -1399,6 +1420,71 @@ def load_seed_baseline(manifest: dict | None = None) -> dict[str, dict[str, bool
     return baseline
 
 
+def locker_submission_totals(
+    manifest: dict | None = None,
+    baseline: dict[str, dict[str, bool]] | None = None,
+) -> dict:
+    """Zero-valued Locker count shape and current fixed denominators."""
+    manifest = manifest or load_locker_manifest()
+    baseline = baseline if baseline is not None else load_seed_baseline(manifest)
+    challenge = [
+        family for family in manifest["families"] if family["tier"] in SCORE_TIERS
+    ]
+    scored_family_totals = {
+        tier: sum(
+            1
+            for family in challenge
+            if family["tier"] == tier
+            and any(
+                not baseline.get(str(family["id"]), {}).get(case, False)
+                for case in family["cases"]
+            )
+        )
+        for tier in SCORE_TIERS
+    }
+    scored_case_totals = {
+        tier: sum(
+            1
+            for family in challenge
+            if family["tier"] == tier
+            for case in family["cases"]
+            if not baseline.get(str(family["id"]), {}).get(case, False)
+        )
+        for tier in SCORE_TIERS
+    }
+    counts = {
+        tier: {"pass": 0, "total": EXPECTED[tier]} for tier in EXPECTED
+    }
+    for tier in SCORE_TIERS:
+        counts[tier]["total"] = scored_family_totals[tier]
+    tier_cases = {
+        tier: {
+            "pass": 0,
+            "total": sum(len(family["cases"]) for family in challenge if family["tier"] == tier),
+            "scored_pass": 0,
+            "scored_total": scored_case_totals[tier],
+        }
+        for tier in SCORE_TIERS
+    }
+    return {
+        "counts": counts,
+        "tier_cases": tier_cases,
+        "subcases": {
+            "pass": 0,
+            "total": sum(len(family["cases"]) for family in challenge),
+        },
+        "headroom": {
+            "pass": 0,
+            "total": sum(
+                1
+                for family in challenge
+                for case in family["cases"]
+                if not baseline.get(str(family["id"]), {}).get(case, False)
+            ),
+        },
+    }
+
+
 def validate_locker_result(
     data: object, manifest: dict
 ) -> tuple[dict[str, dict[str, bool]] | None, str | None]:
@@ -1725,6 +1811,7 @@ def score_run(
             "pass": sum(item["headroom_passed"] for item in challenge),
             "total": sum(item["headroom"] for item in challenge),
         },
+        "result_valid": result_valid,
         "eligible": eligible,
         "goal": goal,
     }
@@ -2306,6 +2393,7 @@ def run_one(model: str, *, rep: int, args: argparse.Namespace, variant: str | No
         "headroom": score["headroom"],
         "gate_ok": score["gate_ok"],
         "regressions": score["regressions"],
+        "result_valid": score["result_valid"],
         "families": score["families"],
         "quality": score["quality"],
         "fatal": score["fatal"],
@@ -3123,40 +3211,54 @@ def _parse_iso(value: object) -> datetime | None:
     return parsed.astimezone(timezone.utc)
 
 
-def _counts_quality(counts: dict) -> tuple[float | None, int | None]:
-    """Return (quality, p0_failures) for a validated counts object."""
-    weighted_total = 0
-    weighted_pass = 0
-    p0_failures = None
-    for tier, expected in EXPECTED.items():
-        item = counts.get(tier) if isinstance(counts, dict) else None
+def _score_family_count_totals() -> dict[str, int]:
+    """Current fixed scored-family denominators (P0 remains a full gate)."""
+    return {
+        tier: int(item["total"])
+        for tier, item in locker_submission_totals()["counts"].items()
+    }
+
+
+def _validate_family_counts(counts: object, *, eligible: bool) -> tuple[dict, list[str]]:
+    errors: list[str] = []
+    normalized: dict[str, dict[str, int]] = {}
+    if not isinstance(counts, dict):
+        return normalized, ["run.counts must contain P0/P1/P2 pass counts with current totals"]
+    expected_totals = _score_family_count_totals()
+    for tier in EXPECTED:
+        item = counts.get(tier)
         if not isinstance(item, dict):
-            return None, None
+            errors.append(f"run.counts.{tier} must be an object")
+            continue
         passed = item.get("pass")
         total = item.get("total")
-        if not _is_int(passed) or not _is_int(total) or total != expected:
-            return None, None
+        if not _is_int(passed) or not _is_int(total):
+            errors.append(f"run.counts.{tier}.pass and total must be integers")
+            continue
         if passed < 0 or passed > total:
-            return None, None
-        weighted_total += WEIGHT[tier] * expected
-        weighted_pass += WEIGHT[tier] * passed
-        if tier == "P0":
-            p0_failures = total - passed
-    quality = weighted_pass / weighted_total if weighted_total else None
-    return quality, p0_failures
+            errors.append(f"run.counts.{tier}.pass must be between 0 and total")
+            continue
+        if total != expected_totals[tier]:
+            errors.append(
+                f"run.counts.{tier}.total must be {expected_totals[tier]} for this suite"
+            )
+            continue
+        if eligible and tier == "P0" and passed != total:
+            errors.append("an eligible Locker run must pass every P0 gate family")
+        normalized[tier] = {"pass": passed, "total": total}
+    return normalized, errors
 
 
-def _counts_test_ok(counts: dict) -> bool | None:
-    statuses = []
-    for tier, expected in EXPECTED.items():
-        item = counts.get(tier) if isinstance(counts, dict) else None
-        if not isinstance(item, dict):
-            return None
-        passed = item.get("pass")
-        if not _is_int(passed) or item.get("total") != expected:
-            return None
-        statuses.append(passed == expected)
-    return all(statuses)
+def _validate_count_pair(value: object, name: str, total: int) -> list[str]:
+    if not isinstance(value, dict):
+        return [f"run.{name} must be an object"]
+    passed = value.get("pass")
+    full_total = value.get("total")
+    if not _is_int(passed) or not _is_int(full_total):
+        return [f"run.{name}.pass and total must be integers"]
+    if passed < 0 or full_total != total or passed > full_total:
+        return [f"run.{name} must contain pass/total with total {total}"]
+    return []
 
 
 def validate_submission(data: object) -> list[str]:
@@ -3194,8 +3296,19 @@ def validate_submission(data: object) -> list[str]:
     ):
         errors.append("harness.commit must be a 7-40 character hex git commit")
     suite = harness.get("suite")
-    if not isinstance(suite, str) or not suite.strip():
-        errors.append("harness.suite must be a non-empty string")
+    if suite != "locker":
+        errors.append("harness.suite must be 'locker'")
+    manifest = load_locker_manifest()
+    if harness.get("suite_version") != manifest.get("suite_version"):
+        errors.append(
+            "harness.suite_version must match the current Locker manifest "
+            f"({manifest.get('suite_version')})"
+        )
+    if harness.get("fixture_seed") != manifest.get("seed"):
+        errors.append(
+            "harness.fixture_seed must match the current Locker manifest "
+            f"({manifest.get('seed')})"
+        )
     hidden = harness.get("hidden_tests")
     if not isinstance(hidden, dict):
         errors.append("harness.hidden_tests must be an object")
@@ -3214,8 +3327,8 @@ def validate_submission(data: object) -> list[str]:
     ref = model.get("ref")
     if not isinstance(ref, str) or not ref.strip():
         errors.append("model.ref must be a non-empty provider/model string")
-    if model.get("provider_type") not in (None, "local", "cloud", "unknown"):
-        errors.append("model.provider_type must be local, cloud or unknown")
+    if model.get("provider_type") != "local":
+        errors.append("model.provider_type must be local for opencode-bench++")
     for key in ("params_b", "weights_gb", "context_tokens"):
         value = model.get(key)
         if value is not None and (not _is_number(value) or value < 0):
@@ -3302,26 +3415,83 @@ def validate_submission(data: object) -> list[str]:
         errors.append("run.build_ok must be boolean")
         build_ok = False
 
-    counts = run.get("counts")
-    quality, p0_failures = _counts_quality(counts if isinstance(counts, dict) else {})
-    if quality is None or p0_failures is None:
-        errors.append("run.counts must contain P0/P1/P2 pass counts with current totals")
+    reported_eligible = run.get("eligible")
+    if not isinstance(reported_eligible, bool):
+        errors.append("run.eligible must be boolean")
+        reported_eligible = False
+    counts, count_errors = _validate_family_counts(
+        run.get("counts"), eligible=reported_eligible
+    )
+    errors.extend(count_errors)
+
+    # Quality is seed-normalised per family, so family counts alone cannot
+    # recompute it. Validate its range plus the explicit gate/result fields the
+    # harness emits, and use those fields to check eligibility independently.
+    quality = run.get("quality")
+    quality_value = 0.0
+    if not _is_number(quality) or quality < 0 or quality > 1:
+        errors.append("run.quality must be a number between 0 and 1")
     else:
-        expected_quality = quality
-        if run.get("quality") is not None:
-            value = run.get("quality")
-            if not _is_number(value) or abs(float(value) - expected_quality) > 0.001:
-                errors.append("run.quality does not match run.counts")
-        expected_eligible = (
-            build_ok and p0_failures == 0 and expected_quality >= 0.80
-        )
-        if run.get("eligible") is not None and bool(run.get("eligible")) != expected_eligible:
-            errors.append("run.eligible does not match counts/build_ok")
-        test_ok = run.get("test_ok")
-        if not isinstance(test_ok, bool):
-            errors.append("run.test_ok must be boolean")
-        elif _counts_test_ok(counts if isinstance(counts, dict) else {}) != test_ok:
-            errors.append("run.test_ok does not match run.counts")
+        quality_value = float(quality)
+
+    result_valid = run.get("result_valid")
+    if not isinstance(result_valid, bool):
+        errors.append("run.result_valid must be boolean")
+        result_valid = False
+    gate_ok = run.get("gate_ok")
+    if not isinstance(gate_ok, bool):
+        errors.append("run.gate_ok must be boolean")
+        gate_ok = False
+    regressions = run.get("regressions")
+    if not _is_int(regressions) or regressions < 0:
+        errors.append("run.regressions must be a non-negative integer")
+        regressions = 0
+
+    totals = locker_submission_totals()
+    errors.extend(_validate_count_pair(run.get("headroom"), "headroom", totals["headroom"]["total"]))
+    errors.extend(_validate_count_pair(run.get("subcases"), "subcases", totals["subcases"]["total"]))
+    tier_cases = run.get("tier_cases")
+    if not isinstance(tier_cases, dict):
+        errors.append("run.tier_cases must be an object")
+        tier_cases = {}
+    for tier in SCORE_TIERS:
+        expected = totals["tier_cases"][tier]
+        item = tier_cases.get(tier)
+        if not isinstance(item, dict):
+            errors.append(f"run.tier_cases.{tier} must be an object")
+            continue
+        for key in ("pass", "total", "scored_pass", "scored_total"):
+            if not _is_int(item.get(key)) or item[key] < 0:
+                errors.append(f"run.tier_cases.{tier}.{key} must be a non-negative integer")
+        if _is_int(item.get("total")) and item["total"] != expected["total"]:
+            errors.append(f"run.tier_cases.{tier}.total must be {expected['total']}")
+        if _is_int(item.get("scored_total")) and item["scored_total"] != expected["scored_total"]:
+            errors.append(
+                f"run.tier_cases.{tier}.scored_total must be {expected['scored_total']}"
+            )
+
+    p0 = counts.get("P0") or {"pass": 0, "total": EXPECTED["P0"]}
+    p0_full = p0["pass"] == p0["total"]
+    subcases = run.get("subcases")
+    challenge_full = (
+        isinstance(subcases, dict)
+        and subcases.get("pass") == subcases.get("total")
+    )
+    expected_eligible = bool(
+        build_ok
+        and result_valid
+        and gate_ok
+        and regressions == 0
+        and p0_full
+        and quality_value >= 0.80
+    )
+    if reported_eligible != expected_eligible:
+        errors.append("run.eligible does not match Locker result/gate fields")
+    test_ok = run.get("test_ok")
+    if not isinstance(test_ok, bool):
+        errors.append("run.test_ok must be boolean")
+    elif test_ok != bool(result_valid and gate_ok and p0_full and challenge_full):
+        errors.append("run.test_ok does not match Locker result/gate fields")
 
     if not isinstance(run.get("typecheck_ok"), bool):
         errors.append("run.typecheck_ok must be boolean")
@@ -3385,16 +3555,9 @@ def normalize_submission(
     issue: dict | None = None,
     verified: bool = False,
 ) -> dict:
-    """Return a JSON copy with recomputed derived fields and issue metadata."""
+    """Return a JSON copy with issue metadata; Locker fields are validated, not recomputed."""
     result = json.loads(json.dumps(data))
     run = result.setdefault("run", {})
-    counts = run.get("counts") or {}
-    quality, p0_failures = _counts_quality(counts)
-    run["quality"] = quality if quality is not None else 0.0
-    build_ok = bool(run.get("build_ok"))
-    run["eligible"] = bool(
-        build_ok and p0_failures == 0 and (quality or 0.0) >= 0.80
-    )
     wall = float(run.get("wall_s") or 0)
     self_test = run.get("self_test_s")
     if run.get("wall_ex_self_test_s") is None:
@@ -3421,10 +3584,23 @@ def submission_to_row(submission: dict) -> dict:
     run = submission.get("run") or {}
     model = submission.get("model") or {}
     counts = run.get("counts") or {}
+    totals = locker_submission_totals()
     tier_counts = {
-        tier: counts.get(tier) or {"pass": 0, "total": EXPECTED[tier]}
+        tier: counts.get(tier) or {"pass": 0, "total": totals["counts"][tier]["total"]}
         for tier in EXPECTED
     }
+    tier_cases = run.get("tier_cases") if isinstance(run.get("tier_cases"), dict) else {}
+
+    def subcase_failures(tier: str) -> int:
+        item = tier_cases.get(tier) if isinstance(tier_cases.get(tier), dict) else None
+        if (
+            isinstance(item, dict)
+            and _is_int(item.get("pass"))
+            and _is_int(item.get("total"))
+        ):
+            return max(0, item["total"] - item["pass"])
+        return tier_counts[tier]["total"] - tier_counts[tier]["pass"]
+
     started = _parse_iso(submission.get("started_at"))
     timestamp = (
         started.strftime("%Y%m%dT%H%M%SZ") if started else str(submission.get("run_id", ""))[:16]
@@ -3434,15 +3610,10 @@ def submission_to_row(submission: dict) -> dict:
     self_test_share = run.get("self_test_share")
     if self_test_share is None and self_test is not None and wall:
         self_test_share = max(0.0, float(self_test) / wall)
-    major = sum(
-        tier_counts[tier]["total"] - tier_counts[tier]["pass"] for tier in ("P1",)
-    )
-    minor = sum(
-        tier_counts[tier]["total"] - tier_counts[tier]["pass"] for tier in ("P2",)
-    )
-    fatal = sum(
-        tier_counts[tier]["total"] - tier_counts[tier]["pass"] for tier in ("P0",)
-    )
+    major = subcase_failures("P1")
+    minor = subcase_failures("P2")
+    fatal = subcase_failures("P0") + int(run.get("regressions") or 0)
+    headroom = run.get("headroom") if isinstance(run.get("headroom"), dict) else {}
     ref = str(model.get("ref") or "")
     return {
         "run_id": submission.get("run_id"),
@@ -3467,6 +3638,11 @@ def submission_to_row(submission: dict) -> dict:
         "major_issues": major,
         "minor_issues": minor,
         "fatal": fatal,
+        "headroom_pass": headroom.get("pass", 0),
+        "headroom_total": headroom.get("total", totals["headroom"]["total"]),
+        "gate_ok": bool(run.get("gate_ok")),
+        "result_valid": bool(run.get("result_valid")),
+        "regressions": int(run.get("regressions") or 0),
         "eligible": bool(run.get("eligible")),
         "wall_s": wall,
         "span_s": run.get("span_s"),
@@ -3703,6 +3879,7 @@ def _gh_issue_body(repo: str, number: int) -> str | None:
 
 
 def submission_template() -> dict:
+    totals = locker_submission_totals()
     return {
         "schema": SUBMISSION_SCHEMA,
         "run_id": "YYYYMMDDTHHMMSSZ-provider-model-variant-r1",
@@ -3711,12 +3888,14 @@ def submission_template() -> dict:
             "commit": None,
             "opencode_version": None,
             "suite": "locker",
+            "suite_version": load_locker_manifest()["suite_version"],
+            "fixture_seed": load_locker_manifest()["seed"],
             "hidden_tests": dict(EXPECTED),
         },
         "model": {
             "ref": None,
             "name": None,
-            "provider_type": "unknown",
+            "provider_type": "local",
             "params_b": None,
             "quantization": None,
             "weights_gb": None,
@@ -3758,10 +3937,14 @@ def submission_template() -> dict:
             "build_ok": False,
             "typecheck_ok": False,
             "test_ok": False,
-            "counts": {
-                tier: {"pass": 0, "total": total}
-                for tier, total in EXPECTED.items()
-            },
+            "result_valid": False,
+            "gate_ok": False,
+            "regressions": 0,
+            "counts": totals["counts"],
+            "tier_cases": totals["tier_cases"],
+            "subcases": totals["subcases"],
+            "headroom": totals["headroom"],
+            "quality": 0.0,
             "eligible": False,
             "steps": 0,
             "input_tokens": None,
@@ -3844,6 +4027,36 @@ def submission_from_score(meta: dict, *, hardware: str | None = None) -> dict:
     digest = None
     if score_path.is_file():
         digest = hashlib.sha256(score_path.read_bytes()).hexdigest()
+    totals = locker_submission_totals()
+    counts = totals["counts"]
+    for tier in SCORE_TIERS:
+        counts[tier] = dict((meta.get("counts") or {}).get(tier) or counts[tier])
+    score_families = meta.get("families")
+    if isinstance(score_families, list) and score_families:
+        p0_family_pass = sum(
+            1
+            for family in score_families
+            if isinstance(family, dict)
+            and family.get("tier") == "P0"
+            and family.get("passed") == family.get("total")
+        )
+    else:
+        # Older score.json files predate the per-family export; P0 was an
+        # all-or-nothing eligibility gate there.
+        p0_family_pass = EXPECTED["P0"] if int(meta.get("fatal") or 0) == 0 else 0
+    counts["P0"] = {"pass": p0_family_pass, "total": EXPECTED["P0"]}
+    manifest = load_locker_manifest()
+    result_valid = meta.get("result_valid")
+    if not isinstance(result_valid, bool):
+        result_valid = False
+        result_path = score_path.with_name("results.json")
+        if result_path.is_file():
+            try:
+                result_data = json.loads(result_path.read_text(encoding="utf-8"))
+                _, result_error = validate_locker_result(result_data, manifest)
+                result_valid = result_error is None
+            except (OSError, json.JSONDecodeError, SystemExit):
+                result_valid = False
     run = {
         "variant": meta.get("variant") or "default",
         "thinking": meta.get("thinking") or "unknown",
@@ -3880,7 +4093,13 @@ def submission_from_score(meta: dict, *, hardware: str | None = None) -> dict:
         "build_ok": bool(meta.get("build_ok")),
         "typecheck_ok": bool(meta.get("typecheck_ok")),
         "test_ok": bool(meta.get("test_ok")),
-        "counts": meta.get("counts") or {},
+        "result_valid": bool(result_valid),
+        "gate_ok": bool(meta.get("gate_ok")),
+        "regressions": int(meta.get("regressions") or 0),
+        "counts": counts,
+        "tier_cases": meta.get("tier_cases") or totals["tier_cases"],
+        "subcases": meta.get("subcases") or totals["subcases"],
+        "headroom": meta.get("headroom") or totals["headroom"],
         "quality": meta.get("quality"),
         "eligible": meta.get("eligible"),
         "steps": meta.get("steps"),
@@ -3909,12 +4128,14 @@ def submission_from_score(meta: dict, *, hardware: str | None = None) -> dict:
             "commit": _git_output("rev-parse", "--short=12", "HEAD"),
             "opencode_version": os.environ.get("OPENCODE_BENCH_OPENCODE_VERSION"),
             "suite": "locker",
+            "suite_version": manifest.get("suite_version"),
+            "fixture_seed": manifest.get("seed"),
             "hidden_tests": dict(EXPECTED),
         },
         "model": {
             "ref": meta.get("model"),
             "name": meta.get("model"),
-            "provider_type": "unknown",
+            "provider_type": provider_type_of(meta.get("model")),
             "params_b": None,
             "quantization": None,
             "weights_gb": None,
@@ -4672,7 +4893,7 @@ code { background:#1b1f2b; border:1px solid var(--line); border-radius:5px; padd
         'hardware-dependent; compare only similar setups. tok/s excludes failed '
         'or retried attempts. Generated from labeled GitHub issues by '
         '<code>./bench.py site</code>. '
-        '<a href="https://github.com/knopkem/opencode-bench/blob/main/submissions/TEMPLATE.md">'
+        f'<a href="{PUBLIC_REPO_URL}/blob/main/submissions/TEMPLATE.md">'
         'Submission template</a>.'
         if public
         else 'Generated by <code>./bench.py leaderboard</code>. That command '
@@ -5500,7 +5721,7 @@ def cmd_report(args: argparse.Namespace) -> int:
         by_model.setdefault(row["model"], []).append(row)
 
     lines = [
-        "# opencode-bench report",
+        "# opencode-bench++ report",
         "",
         "| model | thinking | runs | quality med | wall med | work med | self-test% med | retries med | think% med | req tok peak med | tok/s med | compactions med | minor med | eligible |",
         "|---|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|",
@@ -5621,7 +5842,7 @@ def cmd_report(args: argparse.Namespace) -> int:
 
 
 def make_parser() -> argparse.ArgumentParser:
-    parser = argparse.ArgumentParser(description="opencode-bench")
+    parser = argparse.ArgumentParser(description="opencode-bench++")
     parser.add_argument("--engine", default=DEFAULT_ENGINE, help="docker or podman")
     parser.add_argument("--image", default=DEFAULT_IMAGE)
     sub = parser.add_subparsers(dest="command", required=True)
