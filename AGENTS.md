@@ -174,7 +174,9 @@ Metric/scoring regression tests: `python3 -m unittest discover -s tests`.
   without a scratch filesystem exits 3 by design.
 - `watchdog: exit` alone is not success. Interpret `outcome`, `COMPLETION.md`,
   `files_changed`, `results.json` and the family credits.
-- The leaderboard speed baseline uses the fastest **eligible** benchmark run
-  and caps the speed ratio at 1.0. Failed runs must not set the baseline.
+- The leaderboard ranks by quality alone (score = quality × 100, ×0.75 if
+  ineligible, 0 if quality 0). Wall time breaks ties between runs of equal
+  quality, then eligibility, then compactions. Speed and compactions are
+  informational and never change the rank.
 - Model selection, variants, thinking and API keys come from the user's local
   OpenCode config, not this repo. Do not add model lists or credentials here.

@@ -41,28 +41,39 @@ def _issue_row(
 
 
 class LeaderboardTests(unittest.TestCase):
-    def test_eligible_baseline_and_speed_cap(self) -> None:
+    def test_quality_first_ranking_with_wall_tiebreak(self) -> None:
         rows = [
             _issue_row("fast-failed", wall=10, work=10, quality=0.0, eligible=False),
-            _issue_row("eligible-a", wall=100, work=50, quality=1.0, eligible=True),
-            _issue_row("eligible-b", wall=200, work=200, quality=1.0, eligible=True),
+            _issue_row("eligible-slow", wall=200, work=200, quality=1.0, eligible=True),
+            _issue_row("eligible-fast", wall=100, work=50, quality=1.0, eligible=True),
+            _issue_row("ineligible-fast", wall=20, work=20, quality=1.0, eligible=False),
+            _issue_row("lower-quality", wall=50, work=50, quality=0.99, eligible=True),
         ]
         entries = bench.leaderboard_entries(rows)
         by_id = {entry["row"]["run_id"]: entry for entry in entries}
 
-        # The failed 10s run must not set the baseline for eligible scoring.
-        self.assertAlmostEqual(by_id["eligible-a"]["score_total"], 100.0, places=6)
-        self.assertAlmostEqual(by_id["eligible-b"]["score_total"], 97.5, places=6)
-        self.assertAlmostEqual(by_id["fast-failed"]["speed_total"], 1.0, places=6)
+        # Score is quality on a 0-100 scale; speed and compactions never
+        # contribute to it.
+        self.assertAlmostEqual(by_id["eligible-fast"]["score_total"], 100.0, places=6)
+        self.assertAlmostEqual(by_id["eligible-slow"]["score_total"], 100.0, places=6)
+        self.assertAlmostEqual(by_id["lower-quality"]["score_total"], 99.0, places=6)
         # A zero-quality run keeps zero score even though it was fastest.
         self.assertAlmostEqual(by_id["fast-failed"]["score_total"], 0.0, places=6)
+        # Ineligible runs keep only the penalty fraction of their score.
+        self.assertAlmostEqual(by_id["ineligible-fast"]["score_total"], 75.0, places=6)
 
-        # Work basis has its own eligible baseline (50s) and cap.
-        self.assertAlmostEqual(by_id["eligible-a"]["score_work"], 100.0, places=6)
-        self.assertAlmostEqual(by_id["eligible-b"]["score_work"], 96.25, places=6)
-        self.assertAlmostEqual(by_id["fast-failed"]["speed_work"], 1.0, places=6)
-
-        self.assertEqual(entries[0]["row"]["run_id"], "eligible-a")
+        # Ranking is quality-first; wall time only breaks ties between runs of
+        # equal quality, and ineligible runs rank below eligible ones.
+        self.assertEqual(
+            [entry["row"]["run_id"] for entry in entries],
+            [
+                "eligible-fast",
+                "eligible-slow",
+                "ineligible-fast",
+                "lower-quality",
+                "fast-failed",
+            ],
+        )
 
 
 class SessionMetricTests(unittest.TestCase):

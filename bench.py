@@ -90,10 +90,9 @@ BENCHMARK_LABEL = "benchmark-result"
 HIDDEN_LABEL = "hidden"
 VERIFIED_LABEL = "verified"
 ATTENTION_LABEL = "needs-attention"
-LEADERBOARD_WEIGHTS = {"quality": 0.90, "wall": 0.05, "compactions": 0.05}
-# Ineligible runs stay on the leaderboard but keep only this fraction of their
-# score, so a low-quality or broken run drops below quality runs instead of
-# outranking them on raw speed. Tune this to make the penalty larger or smaller.
+# The leaderboard ranks by quality alone; wall time breaks ties between runs
+# of equal quality. Speed and compactions are informational and never affect
+# the rank. Ineligible runs keep only this fraction of their displayed score.
 LEADERBOARD_INELIGIBLE_FACTOR = 0.75
 METRICS_VERSION = 3
 #: Shell commands that belong to self-testing rather than building.
@@ -4152,7 +4151,6 @@ def submission_from_score(meta: dict, *, hardware: str | None = None) -> dict:
 
 
 def leaderboard_entries(rows: list[dict]) -> list[dict]:
-    weights = LEADERBOARD_WEIGHTS
     parsed: list[dict] = []
     for row in rows:
         quality = max(0.0, min(1.0, float(row["quality"])))
@@ -4165,9 +4163,6 @@ def leaderboard_entries(rows: list[dict]) -> list[dict]:
         )
         compactions = compaction_count(row)
         eligible = str(row.get("eligible", "")).lower() == "true"
-        compaction_score = (
-            1.0 / (1.0 + compactions) if compactions is not None else 0.0
-        )
         parsed.append(
             {
                 "row": row,
@@ -4175,49 +4170,26 @@ def leaderboard_entries(rows: list[dict]) -> list[dict]:
                 "wall_total": wall_total,
                 "wall_work": wall_work,
                 "compactions": compactions,
-                "compaction_score": compaction_score,
                 "eligible": eligible,
             }
         )
 
-    def fastest_for(key: str) -> float:
-        # Only eligible runs set the speed baseline. A fast failed run must not
-        # make every real run score the same, which was the old behaviour.
-        values = [
-            item[key] for item in parsed if item["eligible"] and item[key] > 0
-        ]
-        if not values:
-            values = [item[key] for item in parsed if item[key] > 0]
-        return min(values) if values else 0.0
-
-    fastest_total = fastest_for("wall_total")
-    fastest_work = fastest_for("wall_work")
-
-    def scored(item: dict, wall: float, fastest: float) -> tuple[float, float, float]:
-        speed = min(1.0, fastest / wall) if wall > 0 and fastest > 0 else 0.0
-        raw = 100.0 * (
-            weights["quality"] * item["quality"]
-            + weights["wall"] * speed
-            + weights["compactions"] * item["compaction_score"]
-        )
-        score = raw * (
-            1.0 if item["eligible"] else LEADERBOARD_INELIGIBLE_FACTOR
-        )
+    def scored(item: dict) -> float:
+        # Score is quality on a 0-100 scale. Wall time and compactions never
+        # change it; they break ties in the sort below and stay informational.
+        score = 100.0 * item["quality"]
+        if not item["eligible"]:
+            score *= LEADERBOARD_INELIGIBLE_FACTOR
         if item["quality"] <= 0:
             # No challenge work means no score, regardless of how fast the
-            # process exited or how few compactions it used.
+            # process exited.
             score = 0.0
-        return speed, raw, score
+        return score
 
     entries: list[dict] = []
     for item in parsed:
         row = item["row"]
-        speed_total, raw_total, score_total = scored(
-            item, item["wall_total"], fastest_total
-        )
-        speed_work, raw_work, score_work = scored(
-            item, item["wall_work"], fastest_work
-        )
+        score = scored(item)
         entries.append(
             {
                 "row": row,
@@ -4226,14 +4198,8 @@ def leaderboard_entries(rows: list[dict]) -> list[dict]:
                 "wall_total": item["wall_total"],
                 "wall_work": item["wall_work"],
                 "compactions": item["compactions"],
-                "speed": speed_total,
-                "speed_total": speed_total,
-                "speed_work": speed_work,
-                "raw_score": raw_total,
-                "raw_score_work": raw_work,
-                "score": score_total,
-                "score_total": score_total,
-                "score_work": score_work,
+                "score": score,
+                "score_total": score,
                 "eligible": item["eligible"],
                 "think_share": metric_value(row, "think_share"),
                 "output_share": metric_value(row, "output_share"),
@@ -4263,8 +4229,8 @@ def leaderboard_entries(rows: list[dict]) -> list[dict]:
         )
     entries.sort(
         key=lambda entry: (
-            -entry["score_total"],
             -entry["quality"],
+            not entry["eligible"],
             entry["wall_total"],
             entry["compactions"] is None,
             entry["compactions"] or 0,
@@ -4608,9 +4574,8 @@ def render_leaderboard(
             ""
             if eligible
             else (
-                f' title="raw total {entry["raw_score"]:.1f}, raw work '
-                f'{entry["raw_score_work"]:.1f}; ineligible score '
-                f'×{LEADERBOARD_INELIGIBLE_FACTOR:g}"'
+                f' title="raw {quality * 100.0:.1f} (quality × 100); '
+                f'ineligible score ×{LEADERBOARD_INELIGIBLE_FACTOR:g}"'
             )
         )
         counts = f"{scored_pass}/{scored_total}"
@@ -4641,12 +4606,6 @@ def render_leaderboard(
             f' data-counts="{counts_rank}" data-wall="{entry["wall"]:.6f}"'
             f' data-wall-total="{entry["wall_total"]:.6f}"'
             f' data-wall-work="{entry["wall_work"]:.6f}"'
-            f' data-score-total="{entry["score_total"]:.6f}"'
-            f' data-score-work="{entry["score_work"]:.6f}"'
-            f' data-speed-total="{entry["speed_total"]:.6f}"'
-            f' data-speed-work="{entry["speed_work"]:.6f}"'
-            f' data-raw-total="{entry["raw_score"]:.6f}"'
-            f' data-raw-work="{entry["raw_score_work"]:.6f}"'
             f' data-self-test="{_data_attr(entry.get("self_test_s"))}"'
             f' data-self-test-runs="{_data_attr(entry.get("self_test_runs"))}"'
             f' data-self-test-failures="{_data_attr(entry.get("self_test_failures"))}"'
@@ -4737,7 +4696,6 @@ def render_leaderboard(
         table += _render_model_medians(entries, escaped)
 
     updated = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
-    weights = LEADERBOARD_WEIGHTS
     css = """
 :root { color-scheme: dark; --bg:#0f1117; --panel:#171a23; --line:#272c3a;
         --text:#e7ebf5; --muted:#8b93a7; --accent:#4a90d9; --good:#3ecf8e;
@@ -4919,17 +4877,16 @@ code { background:#1b1f2b; border:1px solid var(--line); border-radius:5px; padd
   <div class="cards">{cards_html}</div>
 </header>
 <div class="formula">
-  <b>Score = {weights["quality"]:.0%} quality + {weights["wall"]:.0%} speed + {weights["compactions"]:.0%} compactions.</b>
-  Quality counts only subcases the untouched seed fails; P0 and every
-  seed-passing subcase are regression gates and earn no credit.
-  Speed is relative to the fastest <b>eligible</b> run
-  (<code>fastest eligible wall / run wall</code>), capped at 1.0;
-  compactions score as <code>1 / (1 + count)</code>. Runs that fail eligibility
-  keep {LEADERBOARD_INELIGIBLE_FACTOR:.0%} of their score, so they fall below
-  quality runs (dimmed; hover the score for the raw value). A run with zero
-  scored work keeps zero score even if it exits quickly. The default sort is
-  score, highest first. Use <b>Wall basis</b> to score total wall or wall
-  excluding self-test execution; each basis uses its own eligible baseline.
+  <b>Score = quality × 100.</b> Runs rank by quality, highest first; ties break
+  on wall time (faster first), then compactions, so a faster run never
+  outranks a higher-quality one. Quality counts only subcases the untouched
+  seed fails; P0 and every
+  seed-passing subcase are regression gates and earn no credit. Wall time,
+  speed and compactions are informational only. Runs that fail eligibility
+  keep {LEADERBOARD_INELIGIBLE_FACTOR:.0%} of their score (dimmed; hover the
+  score for the raw value). A run with zero scored work keeps zero score even
+  if it exits quickly.
+  The default sort is score, highest first.
   Click a column header to sort by it and click again to reverse. Use the
   Provider and Reasoning filters to narrow the table. Missing compaction data
   counts as zero; provider retries are excluded from tok/s and shown separately.
@@ -4955,11 +4912,6 @@ code { background:#1b1f2b; border:1px solid var(--line); border-radius:5px; padd
   <select id="filter-provider">{provider_options}</select>
   <label for="filter-reasoning">Reasoning</label>
   <select id="filter-reasoning">{reasoning_options}</select>
-  <label for="filter-wall-basis">Wall basis</label>
-  <select id="filter-wall-basis">
-    <option value="total">Total wall</option>
-    <option value="work">Excl. self-test</option>
-  </select>
   <button type="button" onclick="location.reload()">Refresh</button>
 </div>
 {table}
@@ -4978,14 +4930,11 @@ code { background:#1b1f2b; border:1px solid var(--line); border-radius:5px; padd
 const search = document.getElementById('filter');
 const providerFilter = document.getElementById('filter-provider');
 const reasoningFilter = document.getElementById('filter-reasoning');
-const wallBasisFilter = document.getElementById('filter-wall-basis');
 const tableBody = document.querySelector('tbody');
 const SORT_STATE_KEY = 'opencode-bench-sort-state';
 const FILTER_KEY = 'opencode-bench-filters';
-const WALL_BASIS_KEY = 'opencode-bench-wall-basis';
 let sortKey = 'score';
 let sortDir = 'desc';
-let wallBasis = 'total';
 try {{
   const savedSort = JSON.parse(localStorage.getItem(SORT_STATE_KEY) || '{{}}');
   if (savedSort.key && document.querySelector(`th[data-sort="${{savedSort.key}}"]`)) {{
@@ -4995,9 +4944,6 @@ try {{
   const savedFilters = JSON.parse(localStorage.getItem(FILTER_KEY) || '{{}}');
   if (savedFilters.provider && providerFilter) providerFilter.value = savedFilters.provider;
   if (savedFilters.reasoning && reasoningFilter) reasoningFilter.value = savedFilters.reasoning;
-  const savedBasis = localStorage.getItem(WALL_BASIS_KEY);
-  if (savedBasis === 'work' || savedBasis === 'total') wallBasis = savedBasis;
-  if (wallBasisFilter) wallBasisFilter.value = wallBasis;
 }} catch (error) {{}}
 
 function saveFilters() {{
@@ -5007,21 +4953,6 @@ function saveFilters() {{
       reasoning: reasoningFilter?.value || ''
     }}));
   }} catch (error) {{}}
-}}
-
-function applyWallBasis() {{
-  if (!tableBody) return;
-  const work = wallBasis === 'work';
-  for (const row of tableBody.querySelectorAll('tr')) {{
-    const score = Number((work ? row.dataset.scoreWork : row.dataset.scoreTotal) || 0);
-    row.dataset.score = score.toFixed(6);
-    const value = row.querySelector('.score b');
-    const bar = row.querySelector('.score .bar');
-    if (value) value.textContent = score.toFixed(1);
-    if (bar) bar.style.width = `${{Math.max(0, Math.min(100, score)).toFixed(1)}}%`;
-  }}
-  if (sortKey === 'score') sortRows();
-  applyView();
 }}
 
 function updateRanks() {{
@@ -5319,15 +5250,7 @@ reasoningFilter?.addEventListener('change', () => {{
   saveFilters();
   applyView();
 }});
-wallBasisFilter?.addEventListener('change', () => {{
-  wallBasis = wallBasisFilter.value === 'work' ? 'work' : 'total';
-  try {{
-    localStorage.setItem(WALL_BASIS_KEY, wallBasis);
-  }} catch (error) {{}}
-  applyWallBasis();
-}});
 
-applyWallBasis();
 sortRows();
 applyView();
 
@@ -5812,8 +5735,9 @@ def cmd_report(args: argparse.Namespace) -> int:
         "`retries`/`retry_s`, and remain in wall time. tok/s medians are "
         "per-step and are more robust than the aggregate when a run retries.",
         "",
-        "Wall time remains hardware-dependent. The leaderboard speed baseline "
-        "uses the fastest eligible run and caps the speed ratio at 1.0.",
+        "Wall time remains hardware-dependent. On the leaderboard it only "
+        "breaks ties between runs of equal quality; a faster run never "
+        "outranks a higher-quality one.",
         "",
         "Full rows: `results-opencode-bench-plusplus.csv`. Per-run artifacts: `runs/<run_id>/`.",
         "",
