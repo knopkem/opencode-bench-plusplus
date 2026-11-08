@@ -7,8 +7,8 @@ on:
     # and are adopted below when their body validates. Issues created by the
     # issue form also emit `labeled`, but that event carries the creation
     # timestamp (created_at == updated_at) and is skipped so only the paired
-    # `opened` run builds. The concurrency group still collapses any leftover
-    # duplicates.
+    # `opened` run builds; `cancel-in-progress` below keeps that skipped run
+    # from cancelling the `opened` run it duplicates.
     types: [opened, edited, reopened, closed, labeled, unlabeled]
   push:
     branches: [main]
@@ -28,7 +28,16 @@ permissions:
 
 concurrency:
   group: community-leaderboard
-  cancel-in-progress: true
+  # The paired `labeled` event from issue creation (created_at == updated_at)
+  # is skipped by the job `if` below, but a queued job still cancels an
+  # in-progress run in the group before that `if` is applied. Exempt it here so
+  # it can never starve the paired `opened` run, which then builds alone.
+  cancel-in-progress: >-
+    ${{
+      github.event_name != 'issues'
+      || github.event.action != 'labeled'
+      || github.event.issue.created_at != github.event.issue.updated_at
+    }}
 
 jobs:
   build:
