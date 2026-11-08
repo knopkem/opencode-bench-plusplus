@@ -5,7 +5,7 @@
   "harness": {
     "commit": "2197966d5c7d",
     "opencode_version": "2.2.5",
-    "suite": "locker",
+    "suite": "opencode-bench-plusplus",
     "suite_version": "locker-v5",
     "fixture_seed": 20261106,
     "hidden_tests": {

@@ -1,15 +1,15 @@
 name: Benchmark result
-description: Submit a completed local-model Locker run to the opencode-bench++ leaderboard.
+description: Submit a completed local-model opencode-bench-plusplus run to the public leaderboard.
 title: "[Result] "
 labels: ["benchmark-result"]
 body:
   - type: markdown
     attributes:
       value: |
-        Submit **one completed Locker run**. The page is built from open issues
-        labeled `benchmark-result`; edits are re-read and the page rebuilds
-        automatically. After a Locker suite update, regenerate the embedded
-        skeleton from the current manifest with `./bench.py submit --template`.
+        Submit **one completed opencode-bench-plusplus run**. The page is built
+        from open issues labeled `benchmark-result`; edits are re-read and the
+        page rebuilds automatically. After a benchmark suite update, regenerate
+        the embedded skeleton from the current manifest with `./bench.py submit --template`.
 
         Preferred:
 
@@ -46,7 +46,7 @@ body:
           "harness": {
             "commit": null,
             "opencode_version": null,
-            "suite": "locker",
+            "suite": "opencode-bench-plusplus",
             "suite_version": "locker-v5",
             "fixture_seed": 20261106,
             "hidden_tests": {
@@ -108,5 +108,5 @@ body:
     attributes:
       label: Confirmation
       options:
-        - label: This run used the unmodified current Locker suite and I did not edit score.json.
+        - label: This run used the unmodified current benchmark suite and I did not edit score.json.
           required: true

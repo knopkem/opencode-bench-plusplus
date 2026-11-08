@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""opencode-bench++: one-command local-model Locker benchmark for OpenCode.
+"""opencode-bench-plusplus: one-command local-model benchmark for OpenCode.
 
 Usage:
     ./bench.py models
@@ -10,9 +10,9 @@ There is no model list in this repo. `models` asks the local `opencode` CLI what
 its current configuration exposes, and `run --model` passes that reference
 straight through to `opencode run` inside the agent container. The hard-task
 image is a lean Go image; the agent gets the local OpenCode config mounted
-read-only and the Locker seed.
+read-only and the candidate-visible seed.
 
-The hidden Locker suite is mounted only into the test container after the agent
+The hidden benchmark suite is mounted only into the test container after the agent
 is dead.
 """
 
@@ -50,14 +50,14 @@ TESTS_DIR = TASK_DIR / "tests"
 SEED_BASELINE_PATH = TESTS_DIR / "seed-baseline.json"
 PROMPT_PATH = TASK_DIR / "PROMPT.md"
 RUNS_DIR = ROOT / "runs"
-RESULTS_PATH = ROOT / "results-locker.csv"
-REPORT_PATH = ROOT / "report-locker.md"
+RESULTS_PATH = ROOT / "results-opencode-bench-plusplus.csv"
+REPORT_PATH = ROOT / "report-opencode-bench-plusplus.md"
 
-DEFAULT_IMAGE = os.environ.get("OPENCODE_BENCH_IMAGE", "opencode-bench-locker:latest")
+DEFAULT_IMAGE = os.environ.get("OPENCODE_BENCH_IMAGE", "opencode-bench-plusplus:latest")
 DEFAULT_ENGINE = os.environ.get("OPENCODE_BENCH_ENGINE", "docker")
 OPENCODE = os.environ.get("OPENCODE_BENCH_OPENCODE", "opencode")
 
-# Family counts for the Locker suite. Quality is normalised against the
+# Family counts for the benchmark suite. Quality is normalised against the
 # untouched seed: P0 and every seed-passing subcase are gates, and a family
 # earns credit only for seed-failing subcases that now pass. EXPECTED counts
 # families, not subcases.
@@ -78,7 +78,7 @@ REASONING_ORDER = {
     "none": 1,
     "off": 0,
 }
-LEADERBOARD_PATH = ROOT / "locker-leaderboard.html"
+LEADERBOARD_PATH = ROOT / "opencode-bench-plusplus-leaderboard.html"
 SUBMISSIONS_DIR = ROOT / "submissions"
 DOCS_DIR = ROOT / "docs"
 SUBMISSION_SCHEMA = "opencode-bench/result@1"
@@ -220,7 +220,7 @@ def provider_of(model: str) -> str:
 
 
 def provider_type_of(model: object) -> str:
-    """Classify known cloud providers; opencode-bench++ defaults to local."""
+    """Classify known cloud providers; opencode-bench-plusplus defaults to local."""
     provider = provider_of(str(model or "")).lower()
     cloud_names = {
         "anthropic",
@@ -320,7 +320,7 @@ def atomic_write_text(path: Path, text: str) -> None:
 
 @contextmanager
 def results_lock():
-    """Serialize results-locker.csv and leaderboard updates across processes."""
+    """Serialize results-opencode-bench-plusplus.csv and leaderboard updates across processes."""
     lock_path = RESULTS_PATH.with_suffix(".csv.lock")
     with lock_path.open("a+", encoding="utf-8") as handle:
         fcntl.flock(handle.fileno(), fcntl.LOCK_EX)
@@ -1424,7 +1424,7 @@ def locker_submission_totals(
     manifest: dict | None = None,
     baseline: dict[str, dict[str, bool]] | None = None,
 ) -> dict:
-    """Zero-valued Locker count shape and current fixed denominators."""
+    """Zero-valued benchmark count shape and current fixed denominators."""
     manifest = manifest or load_locker_manifest()
     baseline = baseline if baseline is not None else load_seed_baseline(manifest)
     challenge = [
@@ -3244,7 +3244,7 @@ def _validate_family_counts(counts: object, *, eligible: bool) -> tuple[dict, li
             )
             continue
         if eligible and tier == "P0" and passed != total:
-            errors.append("an eligible Locker run must pass every P0 gate family")
+            errors.append("an eligible benchmark run must pass every P0 gate family")
         normalized[tier] = {"pass": passed, "total": total}
     return normalized, errors
 
@@ -3296,17 +3296,17 @@ def validate_submission(data: object) -> list[str]:
     ):
         errors.append("harness.commit must be a 7-40 character hex git commit")
     suite = harness.get("suite")
-    if suite != "locker":
-        errors.append("harness.suite must be 'locker'")
+    if suite != "opencode-bench-plusplus":
+        errors.append("harness.suite must be 'opencode-bench-plusplus'")
     manifest = load_locker_manifest()
     if harness.get("suite_version") != manifest.get("suite_version"):
         errors.append(
-            "harness.suite_version must match the current Locker manifest "
+            "harness.suite_version must match the current benchmark manifest "
             f"({manifest.get('suite_version')})"
         )
     if harness.get("fixture_seed") != manifest.get("seed"):
         errors.append(
-            "harness.fixture_seed must match the current Locker manifest "
+            "harness.fixture_seed must match the current benchmark manifest "
             f"({manifest.get('seed')})"
         )
     hidden = harness.get("hidden_tests")
@@ -3328,7 +3328,7 @@ def validate_submission(data: object) -> list[str]:
     if not isinstance(ref, str) or not ref.strip():
         errors.append("model.ref must be a non-empty provider/model string")
     if model.get("provider_type") != "local":
-        errors.append("model.provider_type must be local for opencode-bench++")
+        errors.append("model.provider_type must be local for opencode-bench-plusplus")
     for key in ("params_b", "weights_gb", "context_tokens"):
         value = model.get(key)
         if value is not None and (not _is_number(value) or value < 0):
@@ -3486,12 +3486,12 @@ def validate_submission(data: object) -> list[str]:
         and quality_value >= 0.80
     )
     if reported_eligible != expected_eligible:
-        errors.append("run.eligible does not match Locker result/gate fields")
+        errors.append("run.eligible does not match benchmark result/gate fields")
     test_ok = run.get("test_ok")
     if not isinstance(test_ok, bool):
         errors.append("run.test_ok must be boolean")
     elif test_ok != bool(result_valid and gate_ok and p0_full and challenge_full):
-        errors.append("run.test_ok does not match Locker result/gate fields")
+        errors.append("run.test_ok does not match benchmark result/gate fields")
 
     if not isinstance(run.get("typecheck_ok"), bool):
         errors.append("run.typecheck_ok must be boolean")
@@ -3555,7 +3555,7 @@ def normalize_submission(
     issue: dict | None = None,
     verified: bool = False,
 ) -> dict:
-    """Return a JSON copy with issue metadata; Locker fields are validated, not recomputed."""
+    """Return a JSON copy with issue metadata; benchmark fields are validated, not recomputed."""
     result = json.loads(json.dumps(data))
     run = result.setdefault("run", {})
     wall = float(run.get("wall_s") or 0)
@@ -3887,7 +3887,7 @@ def submission_template() -> dict:
         "harness": {
             "commit": None,
             "opencode_version": None,
-            "suite": "locker",
+            "suite": "opencode-bench-plusplus",
             "suite_version": load_locker_manifest()["suite_version"],
             "fixture_seed": load_locker_manifest()["seed"],
             "hidden_tests": dict(EXPECTED),
@@ -4127,7 +4127,7 @@ def submission_from_score(meta: dict, *, hardware: str | None = None) -> dict:
         "harness": {
             "commit": _git_output("rev-parse", "--short=12", "HEAD"),
             "opencode_version": os.environ.get("OPENCODE_BENCH_OPENCODE_VERSION"),
-            "suite": "locker",
+            "suite": "opencode-bench-plusplus",
             "suite_version": manifest.get("suite_version"),
             "fixture_seed": manifest.get("seed"),
             "hidden_tests": dict(EXPECTED),
@@ -4466,7 +4466,7 @@ def render_leaderboard(
     output_path: Path = LEADERBOARD_PATH,
     *,
     public: bool = False,
-    title: str = "Locker leaderboard",
+    title: str = "opencode-bench-plusplus leaderboard",
     subtitle: str = "Build-and-play benchmark",
 ) -> Path:
     entries = leaderboard_entries(rows)
@@ -4898,7 +4898,7 @@ code { background:#1b1f2b; border:1px solid var(--line); border-radius:5px; padd
         if public
         else 'Generated by <code>./bench.py leaderboard</code>. That command '
         'serves the page and opens it in the browser; use <code>--write</code> '
-        'to write the file only. Raw data: <code>results-locker.csv</code>. '
+        'to write the file only. Raw data: <code>results-opencode-bench-plusplus.csv</code>. '
         'Effort/token fields can be rebuilt from existing run artifacts with '
         '<code>./bench.py backfill --all</code>.'
     )
@@ -5632,7 +5632,7 @@ def cmd_site(args: argparse.Namespace) -> int:
         rows,
         output_dir / "index.html",
         public=True,
-        title="Locker community leaderboard",
+        title="opencode-bench-plusplus community leaderboard",
         subtitle="Community submissions · self-reported unless verified",
     )
     data_dir = output_dir / "data"
@@ -5721,7 +5721,7 @@ def cmd_report(args: argparse.Namespace) -> int:
         by_model.setdefault(row["model"], []).append(row)
 
     lines = [
-        "# opencode-bench++ report",
+        "# opencode-bench-plusplus report",
         "",
         "| model | thinking | runs | quality med | wall med | work med | self-test% med | retries med | think% med | req tok peak med | tok/s med | compactions med | minor med | eligible |",
         "|---|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|",
@@ -5800,9 +5800,9 @@ def cmd_report(args: argparse.Namespace) -> int:
         "",
         "Request tokens are the per-request prompt size (input + cache reads/writes); "
         "peak is the largest single request. Cumulative token fields in "
-        "`results-locker.csv` include cache reads/writes and can exceed the context window; "
+        "`results-opencode-bench-plusplus.csv` include cache reads/writes and can exceed the context window; "
         "they are not context pressure. Reasoning tokens are provider-reported. "
-        "See `results-locker.csv` for `input_tokens`, `output_tokens`, `reasoning_tokens`, "
+        "See `results-opencode-bench-plusplus.csv` for `input_tokens`, `output_tokens`, `reasoning_tokens`, "
         "`cache_read_tokens` and `cache_write_tokens`.",
         "",
         "`wall_ex_self_test_s` is end-to-end wall minus classified self-test "
@@ -5815,9 +5815,9 @@ def cmd_report(args: argparse.Namespace) -> int:
         "Wall time remains hardware-dependent. The leaderboard speed baseline "
         "uses the fastest eligible run and caps the speed ratio at 1.0.",
         "",
-        "Full rows: `results-locker.csv`. Per-run artifacts: `runs/<run_id>/`.",
+        "Full rows: `results-opencode-bench-plusplus.csv`. Per-run artifacts: `runs/<run_id>/`.",
         "",
-        "Leaderboard: `locker-leaderboard.html` (serve and open with `./bench.py leaderboard`; "
+        "Leaderboard: `opencode-bench-plusplus-leaderboard.html` (serve and open with `./bench.py leaderboard`; "
         "write only with `--write`).",
         "",
         "## Failures",
@@ -5842,7 +5842,7 @@ def cmd_report(args: argparse.Namespace) -> int:
 
 
 def make_parser() -> argparse.ArgumentParser:
-    parser = argparse.ArgumentParser(description="opencode-bench++")
+    parser = argparse.ArgumentParser(description="opencode-bench-plusplus")
     parser.add_argument("--engine", default=DEFAULT_ENGINE, help="docker or podman")
     parser.add_argument("--image", default=DEFAULT_IMAGE)
     sub = parser.add_subparsers(dest="command", required=True)
@@ -5928,7 +5928,7 @@ def make_parser() -> argparse.ArgumentParser:
         "leaderboard", help="serve and open the all-runs leaderboard"
     )
     leaderboard.add_argument(
-        "--write", action="store_true", help="write locker-leaderboard.html without serving"
+        "--write", action="store_true", help="write opencode-bench-plusplus-leaderboard.html without serving"
     )
     leaderboard.add_argument("--port", type=int, default=4174)
     leaderboard.set_defaults(func=cmd_leaderboard)
@@ -5997,7 +5997,7 @@ def make_parser() -> argparse.ArgumentParser:
     status.add_argument("--config", default=None, help="OpenCode config file or directory")
     status.set_defaults(func=cmd_status)
 
-    report = sub.add_parser("report", help="render results-locker.csv")
+    report = sub.add_parser("report", help="render results-opencode-bench-plusplus.csv")
     report.set_defaults(func=cmd_report)
 
     return parser

@@ -1,9 +1,9 @@
-# opencode-bench++
+# opencode-bench-plusplus
 
 [Live community leaderboard](https://knopkem.github.io/opencode-bench-plusplus/) ·
 [Submit a result](https://github.com/knopkem/opencode-bench-plusplus/issues/new?template=benchmark-result.yml)
 
-**Locker** is a local-LLM benchmark for OpenCode models. One command gives a
+**opencode-bench-plusplus** is a local-LLM benchmark for OpenCode models. One command gives a
 model an isolated Go object store, lets it implement and verify the protocol,
 then builds the result and runs a hidden black-box suite.
 
@@ -26,14 +26,14 @@ exits.
 ## Quick start
 
 ```bash
-./bench.py build                 # build the Locker image once
+./bench.py build                 # build the benchmark image once
 ./bench.py check                 # prompt, seed, manifest, limits and image
 ./bench.py models --provider NAME
 ./bench.py run --model provider/model
 ./bench.py run --model provider/model --variant all --keep-going
 ./bench.py status
 ./bench.py preview --run RUN_ID  # run the built bin/locker server
-./bench.py leaderboard           # serve + open locker-leaderboard.html
+./bench.py leaderboard           # serve + open the local leaderboard
 ./bench.py leaderboard --write   # write the local page only
 ./bench.py rescore --run RUN_ID  # rebuild + rerun the hidden suite
 ./bench.py backfill --all        # recompute effort/token metrics
@@ -49,7 +49,7 @@ same CLI shape.
 
 ## Grading
 
-Locker uses seed-normalised scoring:
+opencode-bench-plusplus uses seed-normalised scoring:
 
 - P0 is a regression gate and is not scored.
 - Every subcase the untouched seed passes is also a regression gate.
@@ -60,8 +60,8 @@ Locker uses seed-normalised scoring:
 - Eligible means a valid suite result, successful build, all P0 subcases, no
   baseline regressions and quality at least `0.80`.
 
-The frozen manifest is `tasks/locker/tests/manifest.json`: suite `locker-v5`,
-fixture seed `20261106`, 16 families and 73 subcases
+The frozen manifest is `tasks/locker/tests/manifest.json`: internal suite
+version `locker-v5`, fixture seed `20261106`, 16 families and 73 subcases
 (P0 8 / P1 42 / P2 23). Twelve P1/P2 families and 58 seed-failing subcases
 have scoring headroom.
 
@@ -105,7 +105,7 @@ have scoring headroom.
 
 The public page is built from open issues labeled `benchmark-result` and is
 deployed by `.github/workflows/community-leaderboard.yml`. It reads issue JSON
-only; local `runs/` and `results-locker.csv` remain private.
+only; local `runs/` and `results-opencode-bench-plusplus.csv` remain private.
 
 ```bash
 ./bench.py run --model provider/model
@@ -132,9 +132,9 @@ and tok/s remain hardware-dependent.
 Generated and ignored by git:
 
 - `runs/<run_id>/` — workdir, logs, `results.json`, `score.json`, `report.md`
-- `results-locker.csv`
-- `report-locker.md`
-- `locker-leaderboard.html`
+- `results-opencode-bench-plusplus.csv`
+- `report-opencode-bench-plusplus.md`
+- `opencode-bench-plusplus-leaderboard.html`
 - `docs/` — generated public page
 
 ## Hidden-suite validation

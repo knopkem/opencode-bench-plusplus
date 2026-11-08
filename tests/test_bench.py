@@ -210,7 +210,7 @@ class SessionMetricTests(unittest.TestCase):
         self.assertAlmostEqual(usage["gen_tokens_per_s_median"], 75.0, places=6)
 
 
-class LockerSubmissionTests(unittest.TestCase):
+class BenchmarkSubmissionTests(unittest.TestCase):
     def setUp(self) -> None:
         self.manifest = bench.load_locker_manifest()
         self.baseline = bench.load_seed_baseline(self.manifest)
@@ -310,13 +310,13 @@ class LockerSubmissionTests(unittest.TestCase):
         submission = bench.submission_from_score(self._meta_from_score(self._all_pass_tests()))
         submission["run"]["quality"] = 0.6
         errors = bench.validate_submission(submission)
-        self.assertIn("run.eligible does not match Locker result/gate fields", errors)
+        self.assertIn("run.eligible does not match benchmark result/gate fields", errors)
 
     def test_cloud_provider_is_rejected(self) -> None:
         submission = bench.submission_from_score(self._meta_from_score(self._all_pass_tests()))
         submission["model"]["provider_type"] = "cloud"
         errors = bench.validate_submission(submission)
-        self.assertIn("model.provider_type must be local for opencode-bench++", errors)
+        self.assertIn("model.provider_type must be local for opencode-bench-plusplus", errors)
 
     def test_fixture_example_validates(self) -> None:
         issues = json.loads((ROOT / "tests/fixtures/issues.json").read_text())
@@ -326,7 +326,7 @@ class LockerSubmissionTests(unittest.TestCase):
         self.assertEqual(bench.validate_submission(data), [])
 
 
-class LockerScoringTests(unittest.TestCase):
+class BenchmarkScoringTests(unittest.TestCase):
     def setUp(self) -> None:
         self.manifest = bench.load_locker_manifest()
 

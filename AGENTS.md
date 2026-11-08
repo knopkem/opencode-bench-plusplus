@@ -1,6 +1,6 @@
 # AGENTS.md
 
-**opencode-bench++** is the standalone public **Locker** benchmark for local
+**opencode-bench-plusplus** is the standalone public local-LLM benchmark for
 OpenCode models. Its community leaderboard is active and is built from labeled
 GitHub issues in this repository.
 
@@ -23,17 +23,19 @@ are the v5 catalog.
 - `docker/locker.Dockerfile` is the lean Ubuntu + Go + Python + OpenCode image.
 - `submissions/` and `.github/` define the public issue schema/template and the
   GitHub Pages community leaderboard workflow.
-- `tests/test_bench.py` covers leaderboard metrics, Locker scoring and
+- `tests/test_bench.py` covers leaderboard metrics, benchmark scoring and
   community-submission validation.
-- `runs/`, `results-locker.csv`, `report-locker.md`, `locker-leaderboard.html`
-  and `docs/` are generated artifacts. Do not hand-edit per-run workdirs or
+- `runs/`, `results-opencode-bench-plusplus.csv`,
+  `report-opencode-bench-plusplus.md`,
+  `opencode-bench-plusplus-leaderboard.html` and `docs/` are generated
+  artifacts. Do not hand-edit per-run workdirs or
   generated reports; fix the source and regenerate.
 
 ## Commands
 
 Run from the repo root:
 
-- `./bench.py build` — build/rebuild the Locker agent/build/test image.
+- `./bench.py build` — build/rebuild the agent/build/test image.
 - `./bench.py check` — validate prompt, seed, manifest family/subcase counts,
   frozen resource limits, hidden runner files and image. Main preflight.
 - `./bench.py run --model provider/model` — score one run.
@@ -43,7 +45,7 @@ Run from the repo root:
   `runs/<run_id>/workdir` with the current suite.
 - `./bench.py backfill --all` — recompute effort/token metrics from
   `agent.log` and `opencode-data/opencode.db`.
-- `./bench.py report` / `./bench.py leaderboard` — Locker-only local views.
+- `./bench.py report` / `./bench.py leaderboard` — benchmark-only local views.
 - `./bench.py preview --run RUN_ID` — run the built `bin/locker` server.
 - `./bench.py submit --run RUN_ID --print` — print a validated community JSON
   block. With `--gh --repo knopkem/opencode-bench-plusplus`, create or update its
@@ -172,7 +174,7 @@ Metric/scoring regression tests: `python3 -m unittest discover -s tests`.
   without a scratch filesystem exits 3 by design.
 - `watchdog: exit` alone is not success. Interpret `outcome`, `COMPLETION.md`,
   `files_changed`, `results.json` and the family credits.
-- The leaderboard speed baseline uses the fastest **eligible** Locker run and
-  caps the speed ratio at 1.0. Failed runs must not set the baseline.
+- The leaderboard speed baseline uses the fastest **eligible** benchmark run
+  and caps the speed ratio at 1.0. Failed runs must not set the baseline.
 - Model selection, variants, thinking and API keys come from the user's local
   OpenCode config, not this repo. Do not add model lists or credentials here.

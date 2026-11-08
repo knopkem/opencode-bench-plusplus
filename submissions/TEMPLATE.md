@@ -1,6 +1,6 @@
 # Community result template
 
-The public [opencode-bench++ leaderboard](https://knopkem.github.io/opencode-bench-plusplus/)
+The public [opencode-bench-plusplus leaderboard](https://knopkem.github.io/opencode-bench-plusplus/)
 is built from open GitHub issues labeled `benchmark-result`. Each issue must
 contain exactly one fenced `json` block with
 `"schema": "opencode-bench/result@1"`.
@@ -16,7 +16,7 @@ contain exactly one fenced `json` block with
 ```
 
 `submit` reads `runs/<run_id>/score.json`, strips local artifact paths, adds the
-Locker suite/result fields, computes a score hash and validates the block before
+benchmark suite/result fields, computes a score hash and validates the block before
 printing or creating the issue. `--gh` updates the existing open issue for the
 same `run_id` instead of posting a duplicate, preserving prose around the JSON
 block. Use `--new` to force a new issue or `--issue N` to target one explicitly.
@@ -37,11 +37,11 @@ or model metadata; use `null` for values that were not captured. Set
 line, for example `"Apple M4 Pro / 48GB / LM Studio"` or
 `"RTX 4090 24GB / Ryzen 9 7950X / 64GB DDR5"`.
 
-Important Locker values:
+Important benchmark values:
 
-- `harness.suite` is `locker`.
-- The current manifest is `suite_version: locker-v5` with `fixture_seed:
-  20261106`.
+- `harness.suite` is `opencode-bench-plusplus`.
+- The current internal manifest version is `suite_version: locker-v5` with
+  `fixture_seed: 20261106`.
 - `harness.hidden_tests` counts families: P0 3, P1 7, P2 6.
 - `run.counts` counts scored families: P0 3/3 is the gate, P1 7 and P2 5
   have seed-normalised headroom.
@@ -57,7 +57,7 @@ Important Locker values:
 ./bench.py submit --check FILE   # validate an issue body or JSON block offline
 ```
 
-CI re-parses every issue, checks the current Locker manifest and fixed
+CI re-parses every issue, checks the current benchmark manifest and fixed
 denominators, validates result/gate consistency, and excludes malformed or
 duplicate entries.
 
