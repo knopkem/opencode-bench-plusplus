@@ -124,8 +124,11 @@ closing an issue or removing `benchmark-result` withdraws it from the page.
 
 Local LLM results should include the provider/model reference, a concise
 hardware line, quantization or parameter count when known, variant/thinking
-state, quality, wall/work time, request/token metrics and retries. Wall time
-and tok/s remain hardware-dependent.
+state, quality, wall/model/work time, request/token metrics and retries. Wall
+and model time remain hardware-dependent. The leaderboard uses quality first;
+equal-quality, equally eligible runs tie-break on model time
+(`TTFT + thinking + output`), not raw wall time, so model-chosen test timeouts
+do not affect rank.
 
 ## Artifacts
 

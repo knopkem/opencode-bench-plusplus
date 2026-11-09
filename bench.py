@@ -90,11 +90,11 @@ BENCHMARK_LABEL = "benchmark-result"
 HIDDEN_LABEL = "hidden"
 VERIFIED_LABEL = "verified"
 ATTENTION_LABEL = "needs-attention"
-# The leaderboard ranks by quality alone; wall time breaks ties between runs
-# of equal quality. Speed and compactions are informational and never affect
-# the rank. Ineligible runs keep only this fraction of their displayed score.
+# The leaderboard ranks by quality alone; model time breaks ties between runs
+# of equal quality, and compactions break exact model-time ties. Total wall
+# time is informational. Ineligible runs keep only this fraction of their score.
 LEADERBOARD_INELIGIBLE_FACTOR = 0.75
-METRICS_VERSION = 3
+METRICS_VERSION = 4
 #: Shell commands that belong to self-testing rather than building.
 SELF_TEST_RE = re.compile(
     r"(?:go\s+(?:test|build)|scripts/smoke\.py|python3?\s+scripts/smoke\.py|smoke\.py)",
@@ -117,6 +117,7 @@ EFFORT_FIELDS = [
     "ttft_s",
     "think_s",
     "output_s",
+    "model_time_s",
     "tool_s",
     "other_s",
     "tool_shell_s",
@@ -1059,6 +1060,7 @@ def compute_metrics(log_path: Path, data_dir: Path, wall_s: float) -> dict:
             "ttft_s",
             "think_s",
             "output_s",
+            "model_time_s",
             "tool_s",
             "tool_shell_s",
             "tool_write_s",
@@ -1110,6 +1112,10 @@ def compute_metrics(log_path: Path, data_dir: Path, wall_s: float) -> dict:
         metrics["ttft_share"] = share(metrics.get("ttft_s"))
         metrics["think_share"] = share(metrics.get("think_s"))
         metrics["output_share"] = share(metrics.get("output_s"))
+        metrics["model_time_s"] = sum(
+            float(metrics.get(key) or 0.0)
+            for key in ("ttft_s", "think_s", "output_s")
+        )
         metrics["tool_share"] = share(metrics.get("tool_s"))
         metrics["other_share"] = share(other)
         metrics["self_test_share"] = share(metrics.get("self_test_s"))
@@ -1132,6 +1138,7 @@ def compute_metrics(log_path: Path, data_dir: Path, wall_s: float) -> dict:
             "ttft_s",
             "think_s",
             "output_s",
+            "model_time_s",
             "tool_s",
             "tool_shell_s",
             "tool_write_s",
@@ -1870,6 +1877,9 @@ def render_effort_lines(meta: dict) -> list[str]:
             f"- ttft: {format_optional_duration(meta.get('ttft_s'))} total · "
             f"{format_optional_duration(ttft_per_step)} per step · "
             f"{format_percent(meta.get('ttft_share'))} of wall",
+            f"- model time: {format_optional_duration(meta.get('model_time_s'))} "
+            "(TTFT + thinking + output; excludes tool execution, provider retries "
+            "and startup/gaps)",
             f"- tools: shell {format_optional_duration(meta.get('tool_shell_s'))}, "
             f"write/edit {format_optional_duration(meta.get('tool_write_s'))}, "
             f"read {format_optional_duration(meta.get('tool_read_s'))}, "
@@ -2088,6 +2098,7 @@ def print_summary(meta: dict, score: dict) -> None:
     )
     print(
         f"  wall {format_duration(meta['wall_s'])}"
+        f"   model {format_optional_duration(meta.get('model_time_s'))}"
         f"   work {format_optional_duration(meta.get('wall_ex_self_test_s'))}"
         f"   self-test {format_optional_duration(meta.get('self_test_s'))}"
         f" ({meta.get('self_test_runs') or 0} runs)"
@@ -2971,6 +2982,7 @@ def cmd_backfill(args: argparse.Namespace) -> int:
                 f"  source {old_source} -> {meta.get('metrics_source')}\n"
                 f"  think  {format_percent(old_think)} -> "
                 f"{format_percent(meta.get('think_share'))}\n"
+                f"  model  {format_optional_duration(meta.get('model_time_s'))}\n"
                 f"  request {format_tokens(meta.get('max_request_tokens'))} peak / "
                 f"{format_tokens(meta.get('mean_request_tokens'))} mean tok\n"
                 f"  tokens {format_tokens(meta.get('total_tokens'))} "
@@ -2989,7 +3001,8 @@ def cmd_backfill(args: argparse.Namespace) -> int:
         rows[run_id] = _backfill_row(meta, rows.get(run_id, {}))
         changed += 1
         print(
-            f"{run_id}  think {format_percent(meta.get('think_share'))}"
+            f"{run_id}  model {format_optional_duration(meta.get('model_time_s'))}"
+            f"  think {format_percent(meta.get('think_share'))}"
             f"  out {format_percent(meta.get('output_share'))}"
             f"  tools {format_percent(meta.get('tool_share'))}"
             f"  req {format_tokens(meta.get('max_request_tokens'))} peak"
@@ -3377,6 +3390,7 @@ def validate_submission(data: object) -> list[str]:
         "ttft_s",
         "think_s",
         "output_s",
+        "model_time_s",
         "tool_s",
         "other_s",
         "tool_shell_s",
@@ -3388,6 +3402,14 @@ def validate_submission(data: object) -> list[str]:
         value = run.get(key)
         if value is not None and (not _is_number(value) or value < 0):
             errors.append(f"run.{key} must be a non-negative number or null")
+    if all(
+        _is_number(run.get(key))
+        for key in ("ttft_s", "think_s", "output_s", "model_time_s")
+    ):
+        component_sum = sum(float(run[key]) for key in ("ttft_s", "think_s", "output_s"))
+        tolerance = max(0.01, abs(float(run["model_time_s"])) * 0.01)
+        if abs(component_sum - float(run["model_time_s"])) > tolerance:
+            errors.append("run.model_time_s must equal ttft_s + think_s + output_s")
     for key in (
         "think_share",
         "output_share",
@@ -3662,6 +3684,7 @@ def submission_to_row(submission: dict) -> dict:
         "ttft_s": run.get("ttft_s"),
         "think_s": run.get("think_s"),
         "output_s": run.get("output_s"),
+        "model_time_s": run.get("model_time_s"),
         "tool_s": run.get("tool_s"),
         "other_s": run.get("other_s"),
         "tool_shell_s": run.get("tool_shell_s"),
@@ -3925,6 +3948,7 @@ def submission_template() -> dict:
             "ttft_s": None,
             "think_s": None,
             "output_s": None,
+            "model_time_s": None,
             "tool_s": None,
             "other_s": None,
             "tool_shell_s": None,
@@ -4081,6 +4105,7 @@ def submission_from_score(meta: dict, *, hardware: str | None = None) -> dict:
         "ttft_s": meta.get("ttft_s"),
         "think_s": meta.get("think_s"),
         "output_s": meta.get("output_s"),
+        "model_time_s": meta.get("model_time_s"),
         "tool_s": meta.get("tool_s"),
         "other_s": meta.get("other_s"),
         "tool_shell_s": meta.get("tool_shell_s"),
@@ -4174,6 +4199,12 @@ def leaderboard_entries(rows: list[dict]) -> list[dict]:
             if wall_work_value is not None
             else wall_total
         )
+        model_time_value = metric_value(row, "model_time_s")
+        model_time = (
+            max(0.0, model_time_value)
+            if model_time_value is not None
+            else None
+        )
         compactions = compaction_count(row)
         eligible = str(row.get("eligible", "")).lower() == "true"
         parsed.append(
@@ -4182,6 +4213,7 @@ def leaderboard_entries(rows: list[dict]) -> list[dict]:
                 "quality": quality,
                 "wall_total": wall_total,
                 "wall_work": wall_work,
+                "model_time": model_time,
                 "compactions": compactions,
                 "eligible": eligible,
             }
@@ -4210,6 +4242,7 @@ def leaderboard_entries(rows: list[dict]) -> list[dict]:
                 "wall": item["wall_total"],
                 "wall_total": item["wall_total"],
                 "wall_work": item["wall_work"],
+                "model_time": item["model_time"],
                 "compactions": item["compactions"],
                 "score": score,
                 "score_total": score,
@@ -4244,7 +4277,10 @@ def leaderboard_entries(rows: list[dict]) -> list[dict]:
         key=lambda entry: (
             -entry["quality"],
             not entry["eligible"],
-            entry["wall_total"],
+            # Model time is the speed tie-breaker. Runs without session timing
+            # rank after timed runs rather than falling back to raw wall time.
+            entry["model_time"] is None,
+            entry["model_time"] or 0.0,
             entry["compactions"] is None,
             entry["compactions"] or 0,
             entry["row"]["run_id"],
@@ -4344,6 +4380,8 @@ def _render_effort_cell(entry: dict, escaped) -> str:
         if share is not None
     )
     meta_parts = []
+    if entry.get("model_time") is not None:
+        meta_parts.append(f"model {format_optional_duration(entry['model_time'])}")
     if entry.get("max_request_tokens") is not None:
         meta_parts.append(f"peak {format_tokens(entry['max_request_tokens'])} req tok")
     if entry.get("toks_median") is not None:
@@ -4386,6 +4424,7 @@ def _render_model_medians(entries: list[dict], escaped) -> str:
         runs = len(items)
         quality = median_or_none([item["quality"] for item in items])
         wall = median_or_none([item["wall"] for item in items])
+        model_time = median_or_none(values(items, "model_time"))
         work = median_or_none(values(items, "wall_work"))
         think = median_or_none(values(items, "think_share"))
         output = median_or_none(values(items, "output_share"))
@@ -4410,6 +4449,7 @@ def _render_model_medians(entries: list[dict], escaped) -> str:
             f'<td class="num">{runs}</td>'
             f'<td class="num">{quality:.2f}</td>'
             f'<td class="num">{format_optional_duration(wall)}</td>'
+            f'<td class="num">{format_optional_duration(model_time)}</td>'
             f'<td class="num">{format_optional_duration(work)}</td>'
             f'<td class="num">{format_percent(think)}</td>'
             f'<td class="num">{format_percent(output)}</td>'
@@ -4425,7 +4465,7 @@ def _render_model_medians(entries: list[dict], escaped) -> str:
         '<details class="medians"><summary>Model medians (all runs)</summary>'
         '<div class="table-wrap"><table class="medians-table"><thead><tr>'
         "<th>Model</th><th>Variant</th><th>Thinking</th><th>Runs</th>"
-        "<th>Quality med</th><th>Wall med</th><th>Work med</th><th>Think% med</th>"
+        "<th>Quality med</th><th>Wall med</th><th>Model med</th><th>Work med</th><th>Think% med</th>"
         "<th>Out% med</th><th>Tool% med</th><th>Self-test% med</th>"
         "<th>Peak req tok med</th><th>Reason tok med</th><th>tok/s med</th>"
         "<th>Retries med</th>"
@@ -4480,7 +4520,12 @@ def render_leaderboard(
         if entry.get("toks_median") is not None or entry.get("toks") is not None
     ]
     fastest_eligible = min(
-        (entry["wall"] for entry in entries if entry["eligible"]), default=None
+        (
+            entry["model_time"]
+            for entry in entries
+            if entry["eligible"] and entry["model_time"] is not None
+        ),
+        default=None,
     )
     retries_total = sum(int(entry.get("retries") or 0) for entry in entries)
     cards = [
@@ -4491,7 +4536,7 @@ def render_leaderboard(
             f"{max((entry['quality'] for entry in entries), default=0.0):.2f}",
         ),
         (
-            "Fastest eligible",
+            "Fastest model",
             format_duration(fastest_eligible) if fastest_eligible is not None else "—",
         ),
         (
@@ -4569,7 +4614,10 @@ def render_leaderboard(
         self_test_s = entry.get("self_test_s")
         self_test_runs = int(entry.get("self_test_runs") or 0)
         retries = int(entry.get("retries") or 0)
-        wall_sub_parts = [f"work {format_duration(entry['wall_work'])}"]
+        wall_sub_parts = [
+            f"model {format_optional_duration(entry.get('model_time'))}"
+        ]
+        wall_sub_parts.append(f"work {format_duration(entry['wall_work'])}")
         if self_test_s is not None or self_test_runs:
             wall_sub_parts.append(
                 f"test {format_optional_duration(self_test_s)} · {self_test_runs} runs"
@@ -4579,6 +4627,7 @@ def render_leaderboard(
         wall_sub = " · ".join(wall_sub_parts)
         wall_title = (
             f"total {format_duration(entry['wall_total'])}; "
+            f"model time {format_optional_duration(entry.get('model_time'))}; "
             f"excluding self-test {format_duration(entry['wall_work'])}; "
             f"self-test {format_optional_duration(self_test_s)}"
             + (f"; provider retries {retries}" if retries else "")
@@ -4619,6 +4668,7 @@ def render_leaderboard(
             f' data-counts="{counts_rank}" data-wall="{entry["wall"]:.6f}"'
             f' data-wall-total="{entry["wall_total"]:.6f}"'
             f' data-wall-work="{entry["wall_work"]:.6f}"'
+            f' data-model-time="{_data_attr(entry.get("model_time"))}"'
             f' data-self-test="{_data_attr(entry.get("self_test_s"))}"'
             f' data-self-test-runs="{_data_attr(entry.get("self_test_runs"))}"'
             f' data-self-test-failures="{_data_attr(entry.get("self_test_failures"))}"'
@@ -4698,7 +4748,7 @@ def render_leaderboard(
             '<th data-sort="thinking" data-type="number" data-default-dir="desc">Thinking</th>'
             '<th data-sort="quality" data-type="number" data-default-dir="desc">Quality</th>'
             '<th data-sort="counts" data-type="number" data-default-dir="desc">Scored subcases</th>'
-            '<th data-sort="wall" data-type="number" data-default-dir="asc">Wall / work</th>'
+            '<th data-sort="wall" data-type="number" data-default-dir="asc">Wall / model / work</th>'
             '<th>Effort</th>'
             '<th data-sort="compactions" data-type="number" data-default-dir="asc">Compactions</th>'
             '<th data-sort="eligible" data-type="number" data-default-dir="desc">Eligible</th>'
@@ -4891,11 +4941,12 @@ code { background:#1b1f2b; border:1px solid var(--line); border-radius:5px; padd
 </header>
 <div class="formula">
   <b>Score = quality × 100.</b> Runs rank by quality, highest first; ties break
-  on wall time (faster first), then compactions, so a faster run never
-  outranks a higher-quality one. Quality counts only subcases the untouched
+  on model time (TTFT + thinking + output, faster first), then compactions,
+  so a faster run never outranks a higher-quality one. Quality counts only
+  subcases the untouched
   seed fails; P0 and every
-  seed-passing subcase are regression gates and earn no credit. Wall time,
-  speed and compactions are informational only. Runs that fail eligibility
+  seed-passing subcase are regression gates and earn no credit. Total wall
+  time is informational; compactions break exact model-time ties. Runs that fail eligibility
   keep {LEADERBOARD_INELIGIBLE_FACTOR:.0%} of their score (dimmed; hover the
   score for the raw value). A run with zero scored work keeps zero score even
   if it exits quickly.
@@ -5119,6 +5170,7 @@ function effortBodyHtml(row) {{
   return `
     <div><h3>Time</h3><dl>${{detailList([
       ['Wall', fmtSec(data.wall)],
+      ['Model time (rank tie-breaker)', fmtSec(data.modelTime)],
       ['Wall excl. self-test', fmtSec(Number(data.wall || 0) - Number(data.selfTest || 0))],
       ['Agent turns', fmtSec(data.agent)],
       ['TTFT (wait for first token)', fmtSec(data.ttft)],
@@ -5659,12 +5711,13 @@ def cmd_report(args: argparse.Namespace) -> int:
     lines = [
         "# opencode-bench-plusplus report",
         "",
-        "| model | thinking | runs | quality med | wall med | work med | self-test% med | retries med | think% med | req tok peak med | tok/s med | compactions med | minor med | eligible |",
-        "|---|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|",
+        "| model | thinking | runs | quality med | wall med | model med | work med | self-test% med | retries med | think% med | req tok peak med | tok/s med | compactions med | minor med | eligible |",
+        "|---|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|",
     ]
     for model, items in sorted(by_model.items()):
         quality = statistics.median(float(item["quality"]) for item in items)
         wall = statistics.median(float(item["wall_s"]) for item in items)
+        model_time = _metric_median(items, "model_time_s")
         compactions = statistics.median(int(item.get("compactions") or 0) for item in items)
         minor = statistics.median(int(item["minor_issues"]) for item in items)
         eligible = any(item["eligible"] == "True" for item in items)
@@ -5687,7 +5740,8 @@ def cmd_report(args: argparse.Namespace) -> int:
         retries_text = f"{retries:.0f}" if retries is not None else "—"
         lines.append(
             f"| {model} | {', '.join(labels)} | {len(items)} | {quality:.2f} | "
-            f"{format_duration(wall)} | {format_optional_duration(work)} | "
+            f"{format_duration(wall)} | {format_optional_duration(model_time)} | "
+            f"{format_optional_duration(work)} | "
             f"{format_percent(selftest)} | "
             f"{retries_text} | {format_percent(think)} | "
             f"{format_tokens(tokens)} | {toks_text} | "
@@ -5706,8 +5760,8 @@ def cmd_report(args: argparse.Namespace) -> int:
         "",
         "## Effort by variant",
         "",
-        "| model | variant | thinking | runs | wall med | work med | self-test% med | retries med | think% med | out% med | tool% med | req tok peak med | req tok mean | reason tok med | tok/s med |",
-        "|---|---|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|",
+        "| model | variant | thinking | runs | wall med | model med | work med | self-test% med | retries med | think% med | out% med | tool% med | req tok peak med | req tok mean | reason tok med | tok/s med |",
+        "|---|---|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|",
     ]
     for (model, variant, thinking), items in sorted(by_variant.items()):
         wall = statistics.median(float(item["wall_s"]) for item in items)
@@ -5720,6 +5774,7 @@ def cmd_report(args: argparse.Namespace) -> int:
         lines.append(
             f"| {model} | {variant} | {thinking} | {len(items)} | "
             f"{format_duration(wall)} | "
+            f"{format_optional_duration(_metric_median(items, 'model_time_s'))} | "
             f"{format_optional_duration(_metric_median(items, 'wall_ex_self_test_s'))} | "
             f"{format_percent(_metric_median(items, 'self_test_share'))} | "
             f"{retries_text} | "
@@ -5741,16 +5796,19 @@ def cmd_report(args: argparse.Namespace) -> int:
         "See `results-opencode-bench-plusplus.csv` for `input_tokens`, `output_tokens`, `reasoning_tokens`, "
         "`cache_read_tokens` and `cache_write_tokens`.",
         "",
-        "`wall_ex_self_test_s` is end-to-end wall minus classified self-test "
-        "command time. `self_test_s` counts Go build/test/vet and smoke-test tool "
-        "calls; `build_tool_s` counts build/typecheck commands. Provider "
-        "errors/retries are excluded from think/output and tok/s, counted in "
-        "`retries`/`retry_s`, and remain in wall time. tok/s medians are "
-        "per-step and are more robust than the aggregate when a run retries.",
+        "`model_time_s` is TTFT + thinking + output time. It excludes tool "
+        "execution, provider retries and startup/gaps, and is the leaderboard "
+        "speed tie-breaker; runs without session timing do not fall back to raw "
+        "wall time. `wall_ex_self_test_s` is end-to-end wall minus classified "
+        "self-test command time. `self_test_s` counts Go build/test/vet and "
+        "smoke-test tool calls; `build_tool_s` counts build/typecheck commands. "
+        "Provider errors/retries are excluded from think/output and tok/s, "
+        "counted in `retries`/`retry_s`, and remain in wall time. tok/s medians "
+        "are per-step and are more robust than the aggregate when a run retries.",
         "",
-        "Wall time remains hardware-dependent. On the leaderboard it only "
-        "breaks ties between runs of equal quality; a faster run never "
-        "outranks a higher-quality one.",
+        "Wall and model time remain hardware-dependent. On the leaderboard "
+        "model time only breaks ties between runs of equal quality and "
+        "eligibility; a faster run never outranks a higher-quality one.",
         "",
         "Full rows: `results-opencode-bench-plusplus.csv`. Per-run artifacts: `runs/<run_id>/`.",
         "",

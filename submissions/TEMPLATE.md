@@ -48,6 +48,8 @@ Important benchmark values:
 - `run.quality`, `run.eligible`, `run.gate_ok`, `run.regressions`,
   `run.result_valid`, `run.subcases` and `run.headroom` must all come from the
   same `score.json`.
+- `run.model_time_s` must equal `ttft_s + think_s + output_s` when session
+  timing is present; use `null` when it was not captured.
 - Passing every subcase gives quality `1.0`; an unchanged seed gives `0.0`.
 - `evidence.level` is `self-reported` unless a maintainer verifies the result.
 

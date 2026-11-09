@@ -148,7 +148,9 @@ Metric/scoring regression tests: `python3 -m unittest discover -s tests`.
 
 - `ttft_s`, `think_s`, `output_s`, `tool_s` and `other_s` are sums across all
   assistant requests, not per-request values. TTFT covers queueing, prefill and
-  any unstreamed reasoning.
+  any unstreamed reasoning. `model_time_s = ttft_s + think_s + output_s`
+  excludes tool execution, provider retries and startup/gaps; it is the
+  leaderboard speed tie-breaker.
 - Token fields are cumulative across steps and include cache reads/writes.
   `total_tokens` can exceed the context window without compaction. Use
   `max_request_tokens` / `mean_request_tokens` for per-request size.
@@ -175,8 +177,9 @@ Metric/scoring regression tests: `python3 -m unittest discover -s tests`.
 - `watchdog: exit` alone is not success. Interpret `outcome`, `COMPLETION.md`,
   `files_changed`, `results.json` and the family credits.
 - The leaderboard ranks by quality alone (score = quality × 100, ×0.75 if
-  ineligible, 0 if quality 0). Wall time breaks ties between runs of equal
-  quality, then eligibility, then compactions. Speed and compactions are
-  informational and never change the rank.
+  ineligible, 0 if quality 0), then eligibility. `model_time_s` breaks ties
+  between otherwise equal runs, then compactions; runs without session timing
+  rank after timed runs rather than falling back to raw wall time. Total wall
+  time is informational; compactions break exact model-time ties.
 - Model selection, variants, thinking and API keys come from the user's local
   OpenCode config, not this repo. Do not add model lists or credentials here.

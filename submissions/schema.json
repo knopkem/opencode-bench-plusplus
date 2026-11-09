@@ -104,6 +104,7 @@
         "ttft_s": {"type": ["number", "null"], "minimum": 0},
         "think_s": {"type": ["number", "null"], "minimum": 0},
         "output_s": {"type": ["number", "null"], "minimum": 0},
+        "model_time_s": {"type": ["number", "null"], "minimum": 0},
         "tool_s": {"type": ["number", "null"], "minimum": 0},
         "other_s": {"type": ["number", "null"], "minimum": 0},
         "tool_shell_s": {"type": ["number", "null"], "minimum": 0},

@@ -26,6 +26,7 @@ def _issue_row(
     work: float,
     quality: float,
     eligible: bool,
+    model_time: float | None = None,
     compactions: int = 0,
 ) -> dict:
     return {
@@ -34,6 +35,7 @@ def _issue_row(
         "provider": "test",
         "wall_s": wall,
         "wall_ex_self_test_s": work,
+        "model_time_s": model_time,
         "quality": quality,
         "eligible": eligible,
         "compactions": compactions,
@@ -41,11 +43,32 @@ def _issue_row(
 
 
 class LeaderboardTests(unittest.TestCase):
-    def test_quality_first_ranking_with_wall_tiebreak(self) -> None:
+    def test_quality_first_ranking_with_model_time_tiebreak(self) -> None:
         rows = [
             _issue_row("fast-failed", wall=10, work=10, quality=0.0, eligible=False),
-            _issue_row("eligible-slow", wall=200, work=200, quality=1.0, eligible=True),
-            _issue_row("eligible-fast", wall=100, work=50, quality=1.0, eligible=True),
+            _issue_row(
+                "eligible-fast-model",
+                wall=200,
+                work=200,
+                model_time=100.0,
+                quality=1.0,
+                eligible=True,
+            ),
+            _issue_row(
+                "eligible-fast-wall",
+                wall=100,
+                work=50,
+                model_time=200.0,
+                quality=1.0,
+                eligible=True,
+            ),
+            _issue_row(
+                "eligible-unknown-time",
+                wall=5,
+                work=5,
+                quality=1.0,
+                eligible=True,
+            ),
             _issue_row("ineligible-fast", wall=20, work=20, quality=1.0, eligible=False),
             _issue_row("lower-quality", wall=50, work=50, quality=0.99, eligible=True),
         ]
@@ -54,21 +77,26 @@ class LeaderboardTests(unittest.TestCase):
 
         # Score is quality on a 0-100 scale; speed and compactions never
         # contribute to it.
-        self.assertAlmostEqual(by_id["eligible-fast"]["score_total"], 100.0, places=6)
-        self.assertAlmostEqual(by_id["eligible-slow"]["score_total"], 100.0, places=6)
+        self.assertAlmostEqual(
+            by_id["eligible-fast-model"]["score_total"], 100.0, places=6
+        )
+        self.assertAlmostEqual(
+            by_id["eligible-fast-wall"]["score_total"], 100.0, places=6
+        )
         self.assertAlmostEqual(by_id["lower-quality"]["score_total"], 99.0, places=6)
         # A zero-quality run keeps zero score even though it was fastest.
         self.assertAlmostEqual(by_id["fast-failed"]["score_total"], 0.0, places=6)
         # Ineligible runs keep only the penalty fraction of their score.
         self.assertAlmostEqual(by_id["ineligible-fast"]["score_total"], 75.0, places=6)
 
-        # Ranking is quality-first; wall time only breaks ties between runs of
-        # equal quality, and ineligible runs rank below eligible ones.
+        # Ranking is quality-first; model time, not arbitrary shell/test wall
+        # time, breaks ties. Runs without timing data rank after timed runs.
         self.assertEqual(
             [entry["row"]["run_id"] for entry in entries],
             [
-                "eligible-fast",
-                "eligible-slow",
+                "eligible-fast-model",
+                "eligible-fast-wall",
+                "eligible-unknown-time",
                 "ineligible-fast",
                 "lower-quality",
                 "fast-failed",
@@ -230,6 +258,27 @@ class SessionMetricTests(unittest.TestCase):
         self.assertEqual(metrics["self_test_failures"], 1)
         self.assertAlmostEqual(metrics["build_tool_s"], 0.3, places=6)
 
+    def test_compute_metrics_derives_model_time(self) -> None:
+        with tempfile.TemporaryDirectory() as temp:
+            data_dir = Path(temp) / "opencode-data"
+            data_dir.mkdir()
+            self._write_db(data_dir / "opencode.db")
+            metrics = bench.compute_metrics(
+                Path(temp) / "agent.log", data_dir, 10.0
+            )
+
+        self.assertEqual(metrics["metrics_source"], "db")
+        self.assertAlmostEqual(metrics["model_time_s"], 2.0, places=6)
+
+    def test_compute_metrics_leaves_model_time_unknown_without_db(self) -> None:
+        with tempfile.TemporaryDirectory() as temp:
+            data_dir = Path(temp) / "opencode-data"
+            metrics = bench.compute_metrics(
+                Path(temp) / "agent.log", data_dir, 10.0
+            )
+
+        self.assertIsNone(metrics["model_time_s"])
+
     def test_agent_usage_median_tok_s(self) -> None:
         with tempfile.TemporaryDirectory() as temp:
             log = Path(temp) / "agent.log"
@@ -338,6 +387,15 @@ class BenchmarkSubmissionTests(unittest.TestCase):
         self.assertEqual(submission["run"]["quality"], 1.0)
         self.assertTrue(submission["run"]["eligible"])
         self.assertTrue(submission["run"]["test_ok"])
+
+    def test_inconsistent_model_time_is_rejected(self) -> None:
+        submission = bench.submission_from_score(self._meta_from_score(self._all_pass_tests()))
+        submission["run"]["ttft_s"] = 10.0
+        submission["run"]["think_s"] = 20.0
+        submission["run"]["output_s"] = 30.0
+        submission["run"]["model_time_s"] = 70.0
+        errors = bench.validate_submission(submission)
+        self.assertIn("run.model_time_s must equal ttft_s + think_s + output_s", errors)
 
     def test_noop_submission_is_not_eligible(self) -> None:
         submission = bench.submission_from_score(self._meta_from_score(self.baseline))

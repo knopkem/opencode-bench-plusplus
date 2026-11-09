@@ -35,6 +35,7 @@
     "ttft_s": 80.026,
     "think_s": 321.827,
     "output_s": 435.481,
+    "model_time_s": 837.334,
     "tool_s": 21.425,
     "other_s": 17.447,
     "think_share": 0.3673,
