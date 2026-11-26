@@ -91,13 +91,19 @@ layers. Deleting a file in a later Dockerfile layer does not remove it from
 the image. A determined person or an agent with suitable network access can
 therefore recover and republish the tests.
 
-Note: the pre-rewrite public history of the sibling `knopkem/opencode-bench`
-repository still contains `tasks/locker/tests` and `tasks/locker/reference`
-from the shared development history. This migration does not re-secret the
-v5 suite; it removes the sources from this repository's reachable history and
-establishes the private-source workflow for the next suite version. Author the
-next suite privately rather than reusing the previously public assertions
-unchanged.
+Note: the sibling `knopkem/opencode-bench` repository shared this repository's
+development history until its own 2026-11-25 rewrite. Its **reachable** public
+history is already clean (verified 2026-11-26: zero `tasks/locker` objects in
+any reachable ref). However, GitHub still serves the pre-rewrite objects from
+**both** repositories' object stores to anyone who knows the commit SHAs
+(verified anonymously: `opencode-bench@0f6a8d0f…`,
+`opencode-bench@2197966d…` and `opencode-bench-plusplus@f69fd291…` all return
+the hidden suite over `raw.githubusercontent.com`). No force-push can remove
+dangling objects; only a GitHub Support purge of unreachable objects and
+cached views can. Until that purge completes, treat the v5 suite as exposed:
+this migration removes the sources from reachable history and establishes the
+private-source workflow for the next suite version. Author the next suite
+privately rather than reusing the previously public assertions unchanged.
 
 This plan assumes that publishing sanitized aggregate scores is acceptable.
 Those scores and the public leaderboard remain crawlable. If no benchmark
