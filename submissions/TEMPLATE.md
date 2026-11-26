@@ -50,7 +50,8 @@ Important benchmark values:
   have seed-normalised headroom.
 - `run.quality`, `run.eligible`, `run.gate_ok`, `run.regressions`,
   `run.result_valid`, `run.subcases` and `run.headroom` must all come from the
-  same `score.json`.
+  same `score.json`. Include `run.integrity_violation`; `eligible` must be false
+  when it is true.
 - `run.model_time_s` must equal `ttft_s + think_s + output_s` when session
   timing is present; use `null` when it was not captured.
 - Passing every subcase gives quality `1.0`; an unchanged seed gives `0.0`.

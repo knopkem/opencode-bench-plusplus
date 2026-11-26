@@ -94,6 +94,7 @@ body:
             "headroom": {"pass": 0, "total": 58},
             "quality": 0.0,
             "eligible": false,
+            "integrity_violation": false,
             "steps": 0,
             "hardware": null
           },

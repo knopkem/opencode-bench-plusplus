@@ -468,6 +468,9 @@
         "eligible": {
           "type": "boolean"
         },
+        "integrity_violation": {
+          "type": "boolean"
+        },
         "steps": {
           "type": [
             "integer",

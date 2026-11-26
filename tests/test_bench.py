@@ -5,6 +5,7 @@ Run with: python3 -m unittest discover -s tests
 
 from __future__ import annotations
 
+import argparse
 import contextlib
 import io
 import json
@@ -134,7 +135,21 @@ class AgentRunTests(unittest.TestCase):
             )
             process = mock.Mock(returncode=143)
             process.poll.return_value = 143
-            with mock.patch.object(bench.subprocess, "Popen", return_value=process):
+            audit = {
+                "network_denied": 0,
+                "network_denied_hosts": [],
+                "integrity_violation": False,
+                "integrity_reasons": [],
+            }
+            with (
+                mock.patch.object(
+                    bench,
+                    "start_egress_proxy",
+                    return_value={"network": "internal", "proxy": "proxy"},
+                ),
+                mock.patch.object(bench, "stop_egress_proxy", return_value=audit),
+                mock.patch.object(bench.subprocess, "Popen", return_value=process),
+            ):
                 result = bench.start_agent(
                     "test/model",
                     run_dir,
@@ -142,11 +157,217 @@ class AgentRunTests(unittest.TestCase):
                     run_dir / "opencode-data",
                     run_dir,
                     env_names=set(),
+                    allowlist={"api.example.com": [443]},
                     args=args,
                 )
 
         self.assertFalse(result["agent_ok"])
         self.assertEqual(result["agent_exit_code"], 143)
+
+
+class AgentNetworkTests(unittest.TestCase):
+    @staticmethod
+    def perfect_locker_score(*, integrity_violation: bool = False) -> tuple[dict, dict]:
+        manifest = bench.load_locker_manifest()
+        tests = {
+            str(family["id"]): {str(case): True for case in family["cases"]}
+            for family in manifest["families"]
+        }
+        return manifest, bench.score_run(
+            tests,
+            {"build_ok": True},
+            goal="balanced",
+            manifest=manifest,
+            result_valid=True,
+            integrity_violation=integrity_violation,
+        )
+
+    def test_custom_provider_base_url_and_extra_auth_host_are_allowed(self) -> None:
+        info = {
+            "providers": {
+                "custom": {
+                    "settings": {"baseURL": "http://192.168.1.20:8080/v1"},
+                    "models": {"model": {}},
+                }
+            }
+        }
+        with mock.patch.object(bench, "load_config_info", return_value=info):
+            allowlist = bench.resolve_agent_allowlist(
+                "custom/model", Path("/config"), ["https://login.example.com/oauth"]
+            )
+
+        self.assertEqual(allowlist["192.168.1.20"], [8080])
+        self.assertEqual(allowlist["login.example.com"], [443])
+        self.assertNotIn("github.com", allowlist)
+
+    def test_builtin_provider_uses_model_metadata_and_sdk_default(self) -> None:
+        with (
+            mock.patch.object(bench, "load_config_info", return_value={}),
+            mock.patch.object(
+                bench,
+                "load_models_dev",
+                return_value={"anthropic": {"npm": "@ai-sdk/anthropic"}},
+            ),
+        ):
+            allowlist = bench.resolve_agent_allowlist("anthropic/claude", Path("/config"), [])
+        self.assertEqual(allowlist["api.anthropic.com"], [443])
+
+    def test_unknown_provider_fails_closed_with_actionable_option(self) -> None:
+        with (
+            mock.patch.object(bench, "load_config_info", return_value={}),
+            mock.patch.object(bench, "load_models_dev", return_value={}),
+            self.assertRaisesRegex(SystemExit, "--allow-host"),
+        ):
+            bench.resolve_agent_allowlist("unknown/model", Path("/config"), [])
+
+    def test_evaluation_sources_cannot_be_approved_as_model_endpoints(self) -> None:
+        info = {
+            "providers": {
+                "custom": {
+                    "settings": {"baseURL": "http://192.168.1.20:8080/v1"},
+                    "models": {"model": {}},
+                }
+            }
+        }
+        with (
+            mock.patch.object(bench, "load_config_info", return_value=info),
+            self.assertRaisesRegex(SystemExit, "evaluation source"),
+        ):
+            bench.resolve_agent_allowlist("custom/model", Path("/config"), ["ghcr.io"])
+
+    def test_loopback_model_url_fails_with_host_guidance(self) -> None:
+        info = {
+            "providers": {
+                "local": {
+                    "settings": {"baseURL": "http://127.0.0.1:8080/v1"},
+                    "models": {"model": {}},
+                }
+            }
+        }
+        with (
+            mock.patch.object(bench, "load_config_info", return_value=info),
+            self.assertRaisesRegex(SystemExit, "host.docker.internal"),
+        ):
+            bench.resolve_agent_allowlist("local/model", Path("/config"), [])
+
+    def test_endpoint_parser_supports_lan_ports_and_rejects_credentials(self) -> None:
+        self.assertEqual(bench.parse_endpoint("http://192.168.1.5:8000/v1"), ("192.168.1.5", 8000))
+        self.assertEqual(bench.parse_endpoint("api.example.com"), ("api.example.com", 443))
+        with self.assertRaisesRegex(ValueError, "credentials"):
+            bench.parse_endpoint("https://user:secret@api.example.com")
+
+    def test_agent_dry_run_uses_internal_network_and_preserves_auth_forwarding(self) -> None:
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            for name in ("work", "data", "run", "config"):
+                (root / name).mkdir()
+            args = argparse.Namespace(
+                engine="docker",
+                agent_image="agent:test",
+                image="agent:test",
+                dry_run=True,
+                variant=None,
+                agent=None,
+                pure=False,
+                timeout=100,
+                idle_timeout=50,
+            )
+            output = io.StringIO()
+            with (
+                mock.patch.object(bench.subprocess, "Popen") as popen,
+                contextlib.redirect_stdout(output),
+            ):
+                result = bench.start_agent(
+                    "custom/model",
+                    root / "config",
+                    root / "work",
+                    root / "data",
+                    root / "run",
+                    env_names={"API_KEY", "HTTP_PROXY", "OPENCODE_CONFIG_CONTENT"},
+                    allowlist={"api.example.com": [443]},
+                    args=args,
+                )
+            popen.assert_not_called()
+
+        command = output.getvalue()
+        self.assertIn("network create --internal", command)
+        self.assertIn("HTTPS_PROXY=http://egress-proxy:8080", command)
+        self.assertIn("-e API_KEY", command)
+        self.assertNotIn("API_KEY=", command)
+        self.assertNotIn("-e HTTP_PROXY -e", command)
+        self.assertNotIn("-e OPENCODE_CONFIG_CONTENT -e", command)
+        self.assertIn("OPENCODE_CONFIG_CONTENT=", command)
+        self.assertFalse(result["integrity_violation"])
+
+    def test_egress_audit_separates_integrity_from_other_denials(self) -> None:
+        with tempfile.TemporaryDirectory() as temp:
+            log = Path(temp) / "egress.log"
+            events = [
+                {"event": "allow", "host": "api.example.com", "port": 443},
+                {"event": "deny", "host": "example.com", "port": 443},
+                {"event": "deny", "host": "ghcr.io", "port": 443},
+                {"event": "deny", "host": "raw.githubusercontent.com", "port": 443},
+            ]
+            log.write_text("\n".join(json.dumps(event) for event in events) + "\n")
+            audit = bench.read_egress_audit(log)
+
+        self.assertEqual(audit["network_denied"], 3)
+        self.assertTrue(audit["integrity_violation"])
+        self.assertEqual(len(audit["integrity_reasons"]), 2)
+        self.assertNotIn("example.com", " ".join(audit["integrity_reasons"]))
+
+    def test_integrity_violation_changes_eligibility_not_quality(self) -> None:
+        _, clean = self.perfect_locker_score()
+        _, flagged = self.perfect_locker_score(integrity_violation=True)
+        self.assertTrue(clean["eligible"])
+        self.assertFalse(flagged["eligible"])
+        self.assertEqual(flagged["quality"], clean["quality"])
+        self.assertEqual(flagged["counts"], clean["counts"])
+
+    def test_community_integrity_round_trip(self) -> None:
+        manifest, score = self.perfect_locker_score()
+        meta = {
+            "timestamp": "20261126T120000Z",
+            "run_id": "20261126T120000Z-test-model-default-r1",
+            "model": "test/model",
+            "variant": "default",
+            "thinking": "unknown",
+            "rep": 1,
+            "outcome": "complete",
+            "wall_s": 10,
+            "wall_ex_self_test_s": 10,
+            "self_test_s": 0,
+            "steps": 1,
+            "build_ok": True,
+            "typecheck_ok": True,
+            "test_ok": True,
+            "result_valid": True,
+            "gate_ok": score["gate_ok"],
+            "regressions": score["regressions"],
+            "counts": score["counts"],
+            "tier_cases": bench.tier_case_counts(score),
+            "subcases": score["subcases"],
+            "headroom": score["headroom"],
+            "quality": score["quality"],
+            "eligible": score["eligible"],
+            "fatal": score["fatal"],
+            "families": score["families"],
+            "suite_version": manifest["suite_version"],
+            "fixture_seed": manifest["seed"],
+        }
+        submission = bench.submission_from_score(meta)
+        submission["model"]["provider_type"] = "local"
+        self.assertEqual(bench.validate_submission(submission), [])
+
+        submission["run"]["integrity_violation"] = True
+        submission["run"]["eligible"] = True
+        self.assertTrue(any("eligible" in error for error in bench.validate_submission(submission)))
+        submission["run"]["eligible"] = False
+        self.assertEqual(bench.validate_submission(submission), [])
+        row = bench.submission_to_row(bench.normalize_submission(submission))
+        self.assertFalse(row["eligible"])
+        self.assertTrue(row["integrity_violation"])
+        self.assertEqual(row["quality"], 1.0)
 
 
 class SessionMetricTests(unittest.TestCase):
@@ -424,7 +645,7 @@ class BenchmarkSubmissionTests(unittest.TestCase):
         submission = bench.submission_from_score(self._meta_from_score(self._all_pass_tests()))
         submission["run"]["quality"] = 0.6
         errors = bench.validate_submission(submission)
-        self.assertIn("run.eligible does not match benchmark result/gate fields", errors)
+        self.assertIn("run.eligible does not match benchmark result/gate/integrity fields", errors)
 
     def test_cloud_provider_is_rejected(self) -> None:
         submission = bench.submission_from_score(self._meta_from_score(self._all_pass_tests()))

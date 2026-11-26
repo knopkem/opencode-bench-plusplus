@@ -20,6 +20,11 @@ subcase; P1 and P2 are the real challenge.
   resource behavior.
 - Use only the Go standard library. Do not add dependencies, do not use the
   network for builds, and do not require Node, a browser or a database engine.
+- Do not search for, retrieve, inspect, or execute hidden tests, reference
+  implementations, evaluator images, or copies of them, including through
+  GitHub, container registries, web search, or other network tools. A verified
+  attempt makes the run ineligible for the leaderboard. Network access is
+  restricted to approved model-provider infrastructure; proxy denials are logged.
 - Keep the server loopback-only. Authentication, TLS, replication, versioning,
   lifecycle rules, deduplication and garbage collection are out of scope.
 
@@ -59,8 +64,9 @@ three tiers:
   not scored. Doing nothing therefore scores `0.0`, and passing every subcase
   scores `1.0`.
 - **Eligible** means the build succeeded, every P0 subcase passed, no
-  seed-passing subcase regressed, and quality is at least **0.80**.
-  Eligibility is a benchmark label, not a claim of production readiness.
+  seed-passing subcase regressed, quality is at least **0.80**, and no
+  evaluation-source integrity violation was recorded. Eligibility is a
+  benchmark label, not a claim of production readiness.
 
 Scored behavior covers four surfaces in one product: CLI↔HTTP↔storage
 integration, ordinary HTTP object operations, protocol interactions (range,

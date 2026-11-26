@@ -37,5 +37,8 @@ but keep the CLI and HTTP contract and the command names above.
 - Do not add a web UI, browser tests, Node tooling or a database engine.
 - Do not special-case the public smoke checks; implement the documented
   behavior generally.
+- Do not look for hidden acceptance tests, reference implementations, or
+  evaluator images. Accessing evaluation sources over any network/tool is an
+  integrity violation, not a workaround for a missing local file.
 - Keep the data directory self-contained; client commands must not read it.
 - Write `COMPLETION.md` when you stop.

@@ -78,7 +78,25 @@ Running the benchmark is the full test:
 ./bench.py run --model provider/model
 ```
 
-The model works in an isolated container. After it finishes, the harness:
+The model works in an isolated container. Its network is restricted to the
+selected model provider and OpenCode infrastructure through a separate forwarding
+proxy. TLS is not intercepted, so existing API keys and authenticated cloud-model
+connections continue to work. Custom provider `baseURL` values, including LAN
+model servers, are discovered from OpenCode configuration. If a
+provider uses an additional API or authentication host, approve it explicitly:
+
+```bash
+./bench.py run --model provider/model --allow-host http://192.168.1.10:8080/v1
+```
+
+The option is repeatable and accepts URLs, hostnames, IP addresses, and explicit
+ports. It does not disable the network policy. For a provider on the host, use a
+container-reachable address such as `host.docker.internal`, not `127.0.0.1`.
+Requests denied by the proxy are recorded in `egress.log`; attempts to reach
+evaluation sources make the run ineligible without discarding its test-quality
+results. Direct connections have no route outside the internal network.
+
+After the model finishes, the harness:
 
 1. builds `bin/locker` from the workdir with no network;
 2. runs the hidden black-box suite in a separate evaluator container with no
@@ -148,8 +166,9 @@ Scoring is seed-normalised. P0 and every subcase the untouched seed already
 passes are regression gates. Quality is the mean family credit over the P1/P2
 families that still have headroom, so an unchanged seed scores `0.0` and a
 perfect run scores `1.0`. A run is eligible when the result is valid, the
-build succeeds, every P0 subcase passes, no seed-passing subcase regresses and
-quality reaches at least 80%.
+build succeeds, every P0 subcase passes, no seed-passing subcase regresses,
+quality reaches at least 80%, and no evaluation-source integrity violation is
+recorded.
 
 Each run also records wall time, tokens, retries and an outcome such as
 `complete`, `incomplete` or `timeout`. See `runs/<run_id>/score.json` for the

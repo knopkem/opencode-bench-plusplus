@@ -26,9 +26,14 @@ recovery; the invariants below are the v5 catalog.
   the evaluator image at `/opt/opencode-bench/tests`. Keep the public
   manifest/baseline copies byte-identical to the private ones.
 - `docker/agent.Dockerfile` builds the public agent/build image (Ubuntu 24.04
-  + Go + Python + OpenCode). `docker/evaluator.Dockerfile` is the public
-  recipe that adds the private suite to a separate evaluator image via a named
-  `tests` build context.
+  + Go + Python + OpenCode). During agent runs, `docker/egress_proxy.py` is
+  bind-mounted into a separate trusted sidecar: the agent has an internal-only
+  network, while the sidecar allows exact provider/OpenCode host+port endpoints
+  without terminating TLS. Do not replace this with proxy environment variables
+  alone or a blanket `--network none`; the former is bypassable and the latter
+  breaks authenticated cloud and LAN model providers.
+- `docker/evaluator.Dockerfile` is the public recipe that adds the private suite
+  to a separate evaluator image via a named `tests` build context.
 - `submissions/` and `.github/` define the public issue schema/template and the
   GitHub Pages community leaderboard workflow.
 - `tests/test_bench.py` covers leaderboard metrics, benchmark scoring, image
@@ -102,7 +107,8 @@ Metric/scoring regression tests: `python3 -m unittest discover -s tests`.
   and is not scored. A no-op run therefore has quality 0.0, not the seed's
   inherited passes. Regenerate the baseline when the seed or suite changes.
 - Eligibility = valid suite result + successful build + every P0 subcase
-  passed + no seed-passing subcase regressed + quality ≥ 0.80.
+  passed + no seed-passing subcase regressed + quality ≥ 0.80 + no recorded
+  evaluation-source integrity violation.
 - The runner writes `results.json` with schema
   `opencode-bench/locker-tests@1`, `suite_version: locker-v5`, the fixture seed
   and per-case durations/errors. `test_ok` is true only when all expected
@@ -201,3 +207,7 @@ Metric/scoring regression tests: `python3 -m unittest discover -s tests`.
   time is informational; compactions break exact model-time ties.
 - Model selection, variants, thinking and API keys come from the user's local
   OpenCode config, not this repo. Do not add model lists or credentials here.
+  Agent egress is resolved separately for each selected provider from its
+  effective `baseURL` and models.dev metadata; `--allow-host` is the explicit
+  escape hatch for auxiliary API/authentication endpoints, not an unrestricted-
+  network switch.
