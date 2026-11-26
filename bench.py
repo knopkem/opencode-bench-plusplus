@@ -12,7 +12,7 @@ straight through to `opencode run` inside the agent container. The hard-task
 image is a lean Go image; the agent gets the local OpenCode config mounted
 read-only and the candidate-visible seed.
 
-The hidden benchmark suite is mounted only into the test container after the agent
+The hidden benchmark suite runs in a separate evaluator image after the agent
 is dead.
 """
 
@@ -46,14 +46,24 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent
 TASK_DIR = ROOT / "tasks" / "locker"
 SEED_DIR = TASK_DIR / "seed"
-TESTS_DIR = TASK_DIR / "tests"
-SEED_BASELINE_PATH = TESTS_DIR / "seed-baseline.json"
+MANIFEST_PATH = TASK_DIR / "manifest.json"
+SEED_BASELINE_PATH = TASK_DIR / "seed-baseline.json"
 PROMPT_PATH = TASK_DIR / "PROMPT.md"
 RUNS_DIR = ROOT / "runs"
 RESULTS_PATH = ROOT / "results-opencode-bench-plusplus.csv"
 REPORT_PATH = ROOT / "report-opencode-bench-plusplus.md"
+EVALUATOR_TESTS_DIR = "/opt/opencode-bench/tests"
+EVALUATOR_MANIFEST = "/opt/opencode-bench/evaluator.json"
 
-DEFAULT_IMAGE = os.environ.get("OPENCODE_BENCH_IMAGE", "opencode-bench-plusplus:latest")
+PUBLIC_AGENT_IMAGE = "ghcr.io/knopkem/opencode-bench-plusplus-agent:edge"
+PUBLIC_EVAL_IMAGE = "ghcr.io/knopkem/opencode-bench-plusplus-eval:edge"
+LEGACY_IMAGE = os.environ.get("OPENCODE_BENCH_IMAGE", "")
+DEFAULT_AGENT_IMAGE = os.environ.get(
+    "OPENCODE_BENCH_AGENT_IMAGE",
+    LEGACY_IMAGE or PUBLIC_AGENT_IMAGE,
+)
+DEFAULT_EVAL_IMAGE = os.environ.get("OPENCODE_BENCH_EVAL_IMAGE", PUBLIC_EVAL_IMAGE)
+DEFAULT_IMAGE = DEFAULT_AGENT_IMAGE
 DEFAULT_ENGINE = os.environ.get("OPENCODE_BENCH_ENGINE", "docker")
 OPENCODE = os.environ.get("OPENCODE_BENCH_OPENCODE", "opencode")
 
@@ -204,6 +214,11 @@ CSV_FIELDS = [
     "files_changed",
     "agent_ok",
     "agent_exit_code",
+    "agent_image",
+    "agent_image_id",
+    "evaluator_image",
+    "evaluator_image_id",
+    "evaluator_suite_version",
     "report",
 ]
 
@@ -382,6 +397,109 @@ def image_exists(engine: str, image: str) -> bool:
         check=False,
     )
     return proc.returncode == 0
+
+
+def ensure_image(engine: str, image: str) -> bool:
+    """Return whether an image is available, pulling missing public images."""
+    if image_exists(engine, image):
+        return True
+    if not image.startswith("ghcr.io/"):
+        return False
+    print(f"Pulling {image}...")
+    proc = subprocess.run([engine, "pull", image], check=False)
+    return proc.returncode == 0
+
+
+def image_inspect(engine: str, image: str) -> dict | None:
+    """Return the container engine's JSON image metadata, or None when absent."""
+    proc = subprocess.run(
+        [engine, "image", "inspect", "--format", "{{json .}}", image],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    if proc.returncode != 0 or not proc.stdout.strip():
+        return None
+    try:
+        data = json.loads(proc.stdout)
+    except json.JSONDecodeError:
+        return None
+    return data if isinstance(data, dict) else None
+
+
+def image_identifier(engine: str, image: str) -> str | None:
+    """Return a repository digest when present, falling back to the local image ID."""
+    data = image_inspect(engine, image)
+    if not data:
+        return None
+    digests = data.get("RepoDigests")
+    if isinstance(digests, list):
+        for digest in digests:
+            if isinstance(digest, str) and digest.strip():
+                return digest.strip()
+    image_id = data.get("Id")
+    return image_id if isinstance(image_id, str) and image_id else None
+
+
+def image_labels(engine: str, image: str) -> dict:
+    data = image_inspect(engine, image)
+    config = data.get("Config") if data else None
+    labels = config.get("Labels") if isinstance(config, dict) else None
+    return labels if isinstance(labels, dict) else {}
+
+
+def collect_image_metadata(
+    engine: str, agent_image: str, evaluator_image: str
+) -> dict:
+    """Capture image references and immutable identifiers in run metadata."""
+    return {
+        "agent_image": agent_image,
+        "agent_image_id": image_identifier(engine, agent_image),
+        "evaluator_image": evaluator_image,
+        "evaluator_image_id": image_identifier(engine, evaluator_image),
+        "evaluator_suite_version": image_labels(engine, evaluator_image).get(
+            "org.opencode-bench.evaluator-suite-version"
+        ),
+    }
+
+
+def read_evaluator_file(
+    engine: str, image: str, path: str
+) -> tuple[str | None, str | None]:
+    proc = subprocess.run(
+        [
+            engine,
+            "run",
+            "--rm",
+            "--network",
+            "none",
+            "-w",
+            "/opt/opencode-bench",
+            image,
+            "cat",
+            path,
+        ],
+        capture_output=True,
+        text=True,
+        timeout=60,
+        check=False,
+    )
+    if proc.returncode != 0:
+        return None, proc.stderr.strip() or f"{path} could not be read"
+    return proc.stdout, None
+
+
+def read_evaluator_manifest(engine: str, image: str) -> tuple[dict | None, str | None]:
+    text, error = read_evaluator_file(engine, image, EVALUATOR_MANIFEST)
+    if error is not None or text is None:
+        return None, error or "evaluator manifest could not be read"
+    try:
+        manifest = json.loads(text)
+    except json.JSONDecodeError as exc:
+        return None, f"invalid evaluator manifest: {exc}"
+    if not isinstance(manifest, dict):
+        return None, "invalid evaluator manifest: expected an object"
+    return manifest, None
 
 
 def config_env(config_dir: Path | None) -> dict[str, str]:
@@ -1363,7 +1481,7 @@ def read_code(path: Path) -> int | None:
 
 
 def load_locker_manifest() -> dict:
-    path = TESTS_DIR / "manifest.json"
+    path = MANIFEST_PATH
     data = json.loads(path.read_text(encoding="utf-8"))
     if data.get("schema") != LOCKER_MANIFEST_SCHEMA:
         raise SystemExit(f"error: {path} has unexpected schema {data.get('schema')!r}")
@@ -1544,7 +1662,9 @@ def validate_locker_result(
     return tests, None
 
 
-def build_app(run_dir: Path, workdir: Path, *, engine: str, image: str, dry_run: bool) -> dict:
+def build_app(
+    run_dir: Path, workdir: Path, *, engine: str, agent_image: str, dry_run: bool
+) -> dict:
     command = [
         engine,
         "run",
@@ -1557,7 +1677,7 @@ def build_app(run_dir: Path, workdir: Path, *, engine: str, image: str, dry_run:
         f"{run_dir}:/out",
         "-w",
         "/work",
-        image,
+        agent_image,
         "bash",
         "-lc",
         "set +e; "
@@ -1581,7 +1701,7 @@ def run_tests(
     workdir: Path,
     *,
     engine: str,
-    image: str,
+    evaluator_image: str,
     dry_run: bool,
     manifest: dict | None = None,
 ) -> dict:
@@ -1600,8 +1720,6 @@ def run_tests(
         "-v",
         f"{workdir}:/app:ro",
         "-v",
-        f"{TESTS_DIR}:/opt/opencode-bench/locker-tests:ro",
-        "-v",
         f"{run_dir}:/out",
         "-w",
         "/opt/opencode-bench",
@@ -1609,14 +1727,14 @@ def run_tests(
         "HOME=/tmp",
         "-e",
         "TMPDIR=/tmp",
-        image,
+        evaluator_image,
         "python3",
         "-B",
-        "/opt/opencode-bench/locker-tests/run.py",
+        f"{EVALUATOR_TESTS_DIR}/run.py",
         "--binary",
         "/app/bin/locker",
         "--manifest",
-        "/opt/opencode-bench/locker-tests/manifest.json",
+        f"{EVALUATOR_TESTS_DIR}/manifest.json",
         "--seed",
         str(manifest.get("seed", 1)),
         "--output",
@@ -1953,6 +2071,17 @@ def write_run_report(run_dir: Path, meta: dict, score: dict) -> None:
         "",
         f"- model: `{meta['model']}`",
         f"- provider: {meta['provider']}",
+        *([f"- agent image: `{meta['agent_image']}`"] if meta.get("agent_image") else []),
+        *(
+            [f"- evaluator image: `{meta['evaluator_image']}`"]
+            if meta.get("evaluator_image")
+            else []
+        ),
+        *(
+            [f"- evaluator suite: {meta['evaluator_suite_version']}"]
+            if meta.get("evaluator_suite_version")
+            else []
+        ),
         *([f"- hardware: {meta['hardware']}"] if meta.get("hardware") else []),
         f"- variant: {meta.get('variant', 'default')}",
         f"- thinking: {meta.get('thinking', 'unknown')}"
@@ -2145,14 +2274,93 @@ def cmd_build(args: argparse.Namespace) -> int:
         args.engine,
         "build",
         "-f",
-        str(ROOT / "docker" / "locker.Dockerfile"),
+        str(ROOT / "docker" / "agent.Dockerfile"),
         "-t",
-        args.image,
+        args.agent_image,
     ]
     if args.ubuntu_image:
         command += ["--build-arg", f"UBUNTU_IMAGE={args.ubuntu_image}"]
     if args.opencode_version:
         command += ["--build-arg", f"OPENCODE_VERSION={args.opencode_version}"]
+    command.append(str(ROOT))
+    print("+ " + " ".join(shlex.quote(part) for part in command))
+    if args.dry_run:
+        return 0
+    return subprocess.run(command, check=False).returncode
+
+
+def count_suite_families(tests_dir: Path) -> tuple[dict[str, int], dict[str, int] | None]:
+    """Count manifest families and subcases per tier in an evaluator checkout."""
+    manifest_path = tests_dir / "manifest.json"
+    if not manifest_path.is_file():
+        return {tier: 0 for tier in EXPECTED}, None
+    try:
+        manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+    except json.JSONDecodeError:
+        return {tier: 0 for tier in EXPECTED}, None
+    families = manifest.get("families")
+    if not isinstance(families, list):
+        return {tier: 0 for tier in EXPECTED}, None
+    family_counts = {tier: 0 for tier in EXPECTED}
+    case_counts = {tier: 0 for tier in EXPECTED}
+    for family in families:
+        if not isinstance(family, dict):
+            continue
+        tier = str(family.get("tier", ""))
+        if tier not in family_counts:
+            continue
+        family_counts[tier] += 1
+        cases = family.get("cases")
+        if isinstance(cases, list):
+            case_counts[tier] += len(cases)
+    return family_counts, case_counts
+
+
+def cmd_build_eval(args: argparse.Namespace) -> int:
+    tests_dir = Path(args.tests_dir).expanduser().resolve()
+    if not tests_dir.is_dir():
+        eprint(f"error: evaluator tests directory not found: {tests_dir}")
+        return 2
+    counts, case_counts = count_suite_families(tests_dir)
+    if counts != EXPECTED:
+        found = " / ".join(f"{tier} {counts[tier]}" for tier in EXPECTED)
+        wanted = " / ".join(f"{tier} {EXPECTED[tier]}" for tier in EXPECTED)
+        eprint(f"error: evaluator suite has {found} families; expected {wanted}")
+        return 2
+    expected_cases = {"P0": 8, "P1": 42, "P2": 23}
+    if case_counts != expected_cases:
+        found = " / ".join(f"{tier} {case_counts[tier]}" for tier in EXPECTED)
+        wanted = " / ".join(f"{tier} {expected_cases[tier]}" for tier in EXPECTED)
+        eprint(f"error: evaluator suite has {found} subcases; expected {wanted}")
+        return 2
+    if not engine_available(args.engine, args.dry_run):
+        eprint(f"error: {args.engine} is not available; start Docker/OrbStack or pass --engine")
+        return 2
+
+    suite_version = args.suite_version or os.environ.get(
+        "OPENCODE_BENCH_EVALUATOR_SUITE_VERSION", "local"
+    )
+    source_revision = args.source_revision or os.environ.get(
+        "OPENCODE_BENCH_EVALUATOR_SOURCE_REVISION", "local"
+    )
+    command = [
+        args.engine,
+        "build",
+        "-f",
+        str(ROOT / "docker" / "evaluator.Dockerfile"),
+        "--build-context",
+        f"tests={tests_dir}",
+        "-t",
+        args.eval_image,
+        "--build-arg",
+        f"AGENT_IMAGE={args.agent_image}",
+        "--build-arg",
+        f"EVALUATOR_SUITE_VERSION={suite_version}",
+        "--build-arg",
+        f"EVALUATOR_SOURCE_REVISION={source_revision}",
+    ]
+    for tier, total in EXPECTED.items():
+        command += ["--build-arg", f"EXPECTED_{tier}={total}"]
     command.append(str(ROOT))
     print("+ " + " ".join(shlex.quote(part) for part in command))
     if args.dry_run:
@@ -2339,13 +2547,15 @@ def run_one(model: str, *, rep: int, args: argparse.Namespace, variant: str | No
         agent_ok=agent["agent_ok"],
     )
     manifest = load_locker_manifest()
-    build = build_app(run_dir, workdir, engine=args.engine, image=args.image, dry_run=args.dry_run)
+    build = build_app(
+        run_dir, workdir, engine=args.engine, agent_image=args.agent_image, dry_run=args.dry_run
+    )
     if build["binary"]:
         tests = run_tests(
             run_dir,
             workdir,
             engine=args.engine,
-            image=args.image,
+            evaluator_image=args.eval_image,
             dry_run=args.dry_run,
             manifest=manifest,
         )
@@ -2371,9 +2581,13 @@ def run_one(model: str, *, rep: int, args: argparse.Namespace, variant: str | No
         result_valid=tests.get("result_valid", tests.get("result") is not None),
     )
     tier_cases = tier_case_counts(score)
+    image_meta = {} if args.dry_run else collect_image_metadata(
+        args.engine, args.agent_image, args.eval_image
+    )
     meta = {
         "run_id": run_id,
         "timestamp": timestamp,
+        **image_meta,
         "model": model,
         "provider": provider_of(model),
         "hardware": (getattr(args, "hardware", None) or "").strip()[:300],
@@ -2491,9 +2705,9 @@ def cmd_check(args: argparse.Namespace) -> int:
     problems: list[str] = []
     if not PROMPT_PATH.exists():
         problems.append(f"missing {PROMPT_PATH}")
-    if not (ROOT / "docker" / "locker.Dockerfile").exists():
-        problems.append(f"missing {ROOT / 'docker' / 'locker.Dockerfile'}")
     for required in (
+        ROOT / "docker" / "agent.Dockerfile",
+        ROOT / "docker" / "evaluator.Dockerfile",
         SEED_DIR / "go.mod",
         SEED_DIR / "cmd" / "locker" / "main.go",
         SEED_DIR / "internal" / "server",
@@ -2501,16 +2715,12 @@ def cmd_check(args: argparse.Namespace) -> int:
         SEED_DIR / "internal" / "cli",
         SEED_DIR / "scripts" / "smoke.py",
         SEED_DIR / "AGENTS.md",
-        TESTS_DIR / "run.py",
-        TESTS_DIR / "helpers.py",
-        TESTS_DIR / "test_oracles.py",
-        TESTS_DIR / "test_runner.py",
     ):
         if not required.exists():
             problems.append(f"missing {required}")
 
     manifest: dict = {}
-    manifest_path = TESTS_DIR / "manifest.json"
+    manifest_path = MANIFEST_PATH
     tier_counts = {tier: 0 for tier in EXPECTED}
     case_counts = {tier: 0 for tier in EXPECTED}
     if not manifest_path.exists():
@@ -2610,10 +2820,89 @@ def cmd_check(args: argparse.Namespace) -> int:
                     if str(value) not in prompt and f"{value:,}" not in prompt:
                         problems.append(f"PROMPT.md does not state the frozen {key} value {value}")
 
+    evaluator_info: dict = {}
     if not engine_available(args.engine, args.dry_run):
         problems.append(f"{args.engine} is not available")
-    elif not args.dry_run and not image_exists(args.engine, args.image):
-        problems.append(f"image {args.image} missing; run ./bench.py build")
+    elif not args.dry_run:
+        if not ensure_image(args.engine, args.agent_image):
+            if args.agent_image.startswith("ghcr.io/"):
+                hint = f"{args.engine} pull {args.agent_image}"
+            else:
+                hint = (
+                    f"./bench.py build --agent-image {args.agent_image} "
+                    "or pull the configured image"
+                )
+            problems.append(f"agent image {args.agent_image} unavailable; run: {hint}")
+        else:
+            try:
+                clean = subprocess.run(
+                    [
+                        args.engine,
+                        "run",
+                        "--rm",
+                        "--network",
+                        "none",
+                        args.agent_image,
+                        "bash",
+                        "-lc",
+                        f"test ! -e {EVALUATOR_TESTS_DIR} && "
+                        "test ! -e /opt/opencode-bench/reference",
+                    ],
+                    capture_output=True,
+                    text=True,
+                    timeout=60,
+                    check=False,
+                )
+            except subprocess.TimeoutExpired:
+                problems.append("agent image contamination check timed out")
+            else:
+                if clean.returncode != 0:
+                    problems.append(
+                        "agent image contains evaluator tests or reference files"
+                    )
+
+        if not ensure_image(args.engine, args.eval_image):
+            if args.eval_image.startswith("ghcr.io/"):
+                hint = f"{args.engine} pull {args.eval_image}"
+            else:
+                hint = (
+                    "./bench.py build-eval --tests-dir PRIVATE_SUITE_DIR "
+                    f"--eval-image {args.eval_image}"
+                )
+            problems.append(f"evaluator image {args.eval_image} unavailable; run: {hint}")
+        else:
+            evaluator_manifest, manifest_error = read_evaluator_manifest(
+                args.engine, args.eval_image
+            )
+            if manifest_error:
+                problems.append(manifest_error)
+            elif evaluator_manifest:
+                expected = evaluator_manifest.get("expected")
+                if expected != EXPECTED:
+                    problems.append(
+                        "evaluator manifest counts "
+                        f"{expected} do not match harness {EXPECTED}"
+                    )
+                else:
+                    evaluator_info = evaluator_manifest
+                    baked_text, baked_error = read_evaluator_file(
+                        args.engine,
+                        args.eval_image,
+                        f"{EVALUATOR_TESTS_DIR}/manifest.json",
+                    )
+                    if baked_error:
+                        problems.append(baked_error)
+                    elif baked_text is not None:
+                        try:
+                            baked = json.loads(baked_text)
+                        except json.JSONDecodeError as exc:
+                            problems.append(f"invalid baked suite manifest: {exc}")
+                        else:
+                            if manifest and baked != manifest:
+                                problems.append(
+                                    "evaluator image suite manifest does not match "
+                                    "the public manifest"
+                                )
 
     config_dir = None
     models: list[str] = []
@@ -2637,7 +2926,7 @@ def cmd_check(args: argparse.Namespace) -> int:
                     "--rm",
                     "--network",
                     "none",
-                    args.image,
+                    args.agent_image,
                     "bash",
                     "-lc",
                     "opencode --version && go version && python3 --version",
@@ -2648,10 +2937,12 @@ def cmd_check(args: argparse.Namespace) -> int:
                 check=False,
             )
         except subprocess.TimeoutExpired:
-            problems.append("image smoke timed out")
+            problems.append("agent image smoke timed out")
         else:
             if smoke.returncode != 0:
-                problems.append(f"image smoke failed: {smoke.stdout}{smoke.stderr}")
+                problems.append(
+                    f"agent image smoke failed: {smoke.stdout}{smoke.stderr}"
+                )
             else:
                 versions = smoke.stdout.strip().replace("\n", ", ")
                 fs = manifest["limits"]["fault_fs_bytes"]
@@ -2663,7 +2954,7 @@ def cmd_check(args: argparse.Namespace) -> int:
                     "none",
                     "--tmpfs",
                     f"/scratch:rw,size={fs}",
-                    args.image,
+                    args.agent_image,
                     "python3",
                     "-c",
                     f"import os,sys; s=os.statvfs('/scratch'); t=s.f_frsize*s.f_blocks; "
@@ -2691,15 +2982,19 @@ def cmd_check(args: argparse.Namespace) -> int:
         return 1
 
     print("ok")
-    print(f"  image   {args.image}")
-    print(f"  seed    {SEED_DIR}")
+    print(f"  agent image     {args.agent_image}")
+    print(f"  evaluator image {args.eval_image}")
+    if evaluator_info:
+        print(f"  evaluator suite {evaluator_info.get('suite', 'locker')}")
+        print(f"  evaluator rev   {evaluator_info.get('version', 'unknown')}")
+    print(f"  seed            {SEED_DIR}")
     counts_label = " / ".join(f"{tier} {tier_counts[tier]}" for tier in EXPECTED)
     case_label = " / ".join(f"{tier} {case_counts[tier]}" for tier in EXPECTED)
     print(
-        f"  tests   {TESTS_DIR} ({sum(tier_counts.values())} families: {counts_label}; "
-        f"{sum(case_counts.values())} subcases: {case_label})"
+        f"  tests           {sum(tier_counts.values())} families: {counts_label}; "
+        f"{sum(case_counts.values())} subcases: {case_label}"
     )
-    print(f"  suite   {manifest.get('suite_version')} seed {manifest.get('seed')}")
+    print(f"  suite           {manifest.get('suite_version')} seed {manifest.get('seed')}")
     try:
         baseline = load_seed_baseline(manifest)
         scored_families = sum(
@@ -2719,10 +3014,10 @@ def cmd_check(args: argparse.Namespace) -> int:
         f"  baseline {SEED_BASELINE_PATH.name} "
         f"({scored_families} scored families, {scored_cases} scored subcases)"
     )
-    print(f"  config  {config_dir}")
-    print(f"  models  {len(models)}")
+    print(f"  config          {config_dir}")
+    print(f"  models          {len(models)}")
     if versions:
-        print(f"  tools   {versions}")
+        print(f"  tools           {versions}")
     return 0
 
 
@@ -2794,7 +3089,9 @@ def cmd_rescore(args: argparse.Namespace) -> int:
         }
         print("  offline rescore from results.json (build and suite not rerun)")
     else:
-        build = build_app(run_dir, workdir, engine=args.engine, image=args.image, dry_run=False)
+        build = build_app(
+            run_dir, workdir, engine=args.engine, agent_image=args.agent_image, dry_run=False
+        )
         if not build["binary"]:
             eprint("error: build produced no bin/locker")
             return 1
@@ -2802,7 +3099,7 @@ def cmd_rescore(args: argparse.Namespace) -> int:
             run_dir,
             workdir,
             engine=args.engine,
-            image=args.image,
+            evaluator_image=args.eval_image,
             dry_run=False,
             manifest=manifest,
         )
@@ -2814,6 +3111,8 @@ def cmd_rescore(args: argparse.Namespace) -> int:
         result_valid=tests.get("result_valid", tests.get("result") is not None),
     )
     tier_cases = tier_case_counts(score)
+    if not getattr(args, "from_results", False):
+        meta.update(collect_image_metadata(args.engine, args.agent_image, args.eval_image))
     meta.update(
         {
             "build_ok": build["build_ok"],
@@ -4168,6 +4467,11 @@ def submission_from_score(meta: dict, *, hardware: str | None = None) -> dict:
             "suite_version": manifest.get("suite_version"),
             "fixture_seed": manifest.get("seed"),
             "hidden_tests": dict(EXPECTED),
+            "agent_image": meta.get("agent_image"),
+            "agent_image_id": meta.get("agent_image_id"),
+            "evaluator_image": meta.get("evaluator_image"),
+            "evaluator_image_id": meta.get("evaluator_image_id"),
+            "evaluator_suite_version": meta.get("evaluator_suite_version"),
         },
         "model": {
             "ref": meta.get("model"),
@@ -5836,13 +6140,56 @@ def cmd_report(args: argparse.Namespace) -> int:
     return 0
 
 
+def add_image_arguments(
+    parser: argparse.ArgumentParser, *, include_evaluator: bool = False
+) -> None:
+    parser.add_argument(
+        "--agent-image",
+        default=argparse.SUPPRESS,
+        help="agent/build image reference",
+    )
+    if include_evaluator:
+        parser.add_argument(
+            "--eval-image",
+            default=argparse.SUPPRESS,
+            help="evaluator image reference containing the private suite",
+        )
+
+
+def resolve_image_args(parser: argparse.ArgumentParser, args: argparse.Namespace) -> None:
+    legacy_image = getattr(args, "image", None)
+    explicit_agent = getattr(args, "agent_image", None)
+    if legacy_image:
+        eprint("warning: --image is deprecated; use --agent-image")
+        if explicit_agent and explicit_agent != legacy_image:
+            parser.error("--image cannot be combined with a different --agent-image")
+        args.agent_image = legacy_image
+    elif explicit_agent:
+        args.agent_image = explicit_agent
+    else:
+        args.agent_image = DEFAULT_AGENT_IMAGE
+    args.eval_image = getattr(args, "eval_image", None) or DEFAULT_EVAL_IMAGE
+    args.image = args.agent_image
+
+
 def make_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(description="opencode-bench-plusplus")
     parser.add_argument("--engine", default=DEFAULT_ENGINE, help="docker or podman")
-    parser.add_argument("--image", default=DEFAULT_IMAGE)
+    parser.add_argument(
+        "--image",
+        default=None,
+        help="deprecated alias for --agent-image",
+    )
+    parser.add_argument("--agent-image", default=None, help="agent/build image reference")
+    parser.add_argument(
+        "--eval-image",
+        default=None,
+        help="evaluator image reference containing the private suite",
+    )
     sub = parser.add_subparsers(dest="command", required=True)
 
-    build = sub.add_parser("build", help="build the agent/eval image")
+    build = sub.add_parser("build", help="build the public agent/build image")
+    add_image_arguments(build)
     build.add_argument("--dry-run", action="store_true")
     build.add_argument(
         "--ubuntu-image",
@@ -5856,6 +6203,29 @@ def make_parser() -> argparse.ArgumentParser:
     )
     build.set_defaults(func=cmd_build)
 
+    build_eval = sub.add_parser(
+        "build-eval",
+        help="build an evaluator image from a private tests checkout",
+    )
+    add_image_arguments(build_eval, include_evaluator=True)
+    build_eval.add_argument(
+        "--tests-dir",
+        required=True,
+        help="private directory containing the hidden locker suite",
+    )
+    build_eval.add_argument(
+        "--suite-version",
+        default=None,
+        help="suite version stored in the evaluator image (default: local)",
+    )
+    build_eval.add_argument(
+        "--source-revision",
+        default=None,
+        help="private suite source revision recorded in the evaluator image",
+    )
+    build_eval.add_argument("--dry-run", action="store_true")
+    build_eval.set_defaults(func=cmd_build_eval)
+
     models = sub.add_parser("models", help="list models from `opencode models`")
     models.add_argument("--provider", default=None)
     models.add_argument("--all", action="store_true", help="print every model reference")
@@ -5863,6 +6233,7 @@ def make_parser() -> argparse.ArgumentParser:
     models.set_defaults(func=cmd_models)
 
     run = sub.add_parser("run", help="run one or more OpenCode models")
+    add_image_arguments(run, include_evaluator=True)
     run.add_argument("--model", default=None, help="provider/model, or 'all'")
     run.add_argument("--provider", default=None, help="filter the model menu")
     run.add_argument("--config", default=None, help="OpenCode config file or directory")
@@ -5892,12 +6263,16 @@ def make_parser() -> argparse.ArgumentParser:
     run.add_argument("--no-preflight", action="store_true")
     run.set_defaults(func=cmd_run)
 
-    check = sub.add_parser("check", help="validate config, seed, tests and image")
+    check = sub.add_parser(
+        "check", help="validate config, seed, evaluator suite and images"
+    )
+    add_image_arguments(check, include_evaluator=True)
     check.add_argument("--dry-run", action="store_true")
     check.add_argument("--config", default=None, help="OpenCode config file or directory")
     check.set_defaults(func=cmd_check)
 
     rescore = sub.add_parser("rescore", help="rerun build+tests on an existing run")
+    add_image_arguments(rescore, include_evaluator=True)
     rescore.add_argument("--run", default=None, help="run directory name (default: latest)")
     rescore.add_argument(
         "--from-results",
@@ -6001,6 +6376,7 @@ def make_parser() -> argparse.ArgumentParser:
 def main() -> int:
     parser = make_parser()
     args = parser.parse_args()
+    resolve_image_args(parser, args)
     return int(args.func(args))
 
 

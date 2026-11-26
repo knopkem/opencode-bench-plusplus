@@ -1,17 +1,18 @@
 runs/
-results.csv
-report.md
+.private-eval/
+results*.csv
+results*.csv.lock
+report*.md
+*leaderboard*.html
 docs/
 **/node_modules/
 **/dist/
 **/test-results/
 **/playwright-report/
-results-locker.csv
-report-locker.md
-locker-leaderboard.html
+.serena/
+# Historical evaluator paths: never send them to a public image build context,
+# even if a private checkout restores them locally.
+tasks/locker/tests/
+tasks/locker/reference/
 tasks/locker/**/bin/
 tasks/locker/**/data/
-tasks/locker/reference/
-tasks/locker/tests/
-tasks/locker/CALIBRATION.md
-HARD-TASK-PLAN.md

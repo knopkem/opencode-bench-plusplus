@@ -5,12 +5,15 @@ Run with: python3 -m unittest discover -s tests
 
 from __future__ import annotations
 
+import contextlib
+import io
 import json
 import sqlite3
 import sys
 import tempfile
 import unittest
 from pathlib import Path
+from unittest import mock
 
 ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT) not in sys.path:
@@ -487,7 +490,12 @@ class BenchmarkScoringTests(unittest.TestCase):
 
             with mock.patch.object(bench, "run_command", fake):
                 return bench.run_tests(
-                    run_dir, run_dir, engine="docker", image="x", dry_run=False, manifest=self.manifest
+                    run_dir,
+                    run_dir,
+                    engine="docker",
+                    evaluator_image="x",
+                    dry_run=False,
+                    manifest=self.manifest,
                 )
 
     def test_abnormal_exit_is_not_admitted(self) -> None:
@@ -650,6 +658,151 @@ class BenchmarkScoringTests(unittest.TestCase):
         data = self._result()
         data["tests"][0]["title"] = "[P0][cli] changed"
         self.assertIsNone(bench.validate_locker_result(data, self.manifest)[0])
+
+
+class ImageMigrationTests(unittest.TestCase):
+    def test_missing_public_image_is_pulled(self) -> None:
+        with (
+            mock.patch.object(bench, "image_exists", return_value=False),
+            mock.patch.object(bench.subprocess, "run") as run,
+            contextlib.redirect_stdout(io.StringIO()),
+        ):
+            run.return_value = mock.Mock(returncode=0)
+            self.assertTrue(bench.ensure_image("docker", bench.PUBLIC_AGENT_IMAGE))
+
+        run.assert_called_once_with(
+            ["docker", "pull", bench.PUBLIC_AGENT_IMAGE], check=False
+        )
+
+    def test_missing_custom_image_is_not_pulled_automatically(self) -> None:
+        with (
+            mock.patch.object(bench, "image_exists", return_value=False),
+            mock.patch.object(bench.subprocess, "run") as run,
+        ):
+            self.assertFalse(bench.ensure_image("docker", "local-agent:test"))
+
+        run.assert_not_called()
+
+    def test_existing_image_is_not_pulled(self) -> None:
+        with (
+            mock.patch.object(bench, "image_exists", return_value=True),
+            mock.patch.object(bench.subprocess, "run") as run,
+        ):
+            self.assertTrue(bench.ensure_image("docker", bench.PUBLIC_AGENT_IMAGE))
+
+        run.assert_not_called()
+
+    def test_default_images_are_public_ghcr_references(self) -> None:
+        parser = bench.make_parser()
+        args = parser.parse_args(["run", "--model", "provider/model"])
+        old_agent_default = bench.DEFAULT_AGENT_IMAGE
+        old_eval_default = bench.DEFAULT_EVAL_IMAGE
+        bench.DEFAULT_AGENT_IMAGE = bench.PUBLIC_AGENT_IMAGE
+        bench.DEFAULT_EVAL_IMAGE = bench.PUBLIC_EVAL_IMAGE
+        try:
+            with contextlib.redirect_stderr(io.StringIO()):
+                bench.resolve_image_args(parser, args)
+        finally:
+            bench.DEFAULT_AGENT_IMAGE = old_agent_default
+            bench.DEFAULT_EVAL_IMAGE = old_eval_default
+
+        self.assertEqual(args.agent_image, bench.PUBLIC_AGENT_IMAGE)
+        self.assertEqual(args.eval_image, bench.PUBLIC_EVAL_IMAGE)
+
+    def test_image_defaults_and_legacy_alias(self) -> None:
+        parser = bench.make_parser()
+        args = parser.parse_args(
+            [
+                "--image",
+                "legacy-agent:test",
+                "run",
+                "--model",
+                "provider/model",
+                "--eval-image",
+                "evaluator:test",
+            ]
+        )
+        with contextlib.redirect_stderr(io.StringIO()):
+            bench.resolve_image_args(parser, args)
+
+        self.assertEqual(args.agent_image, "legacy-agent:test")
+        self.assertEqual(args.eval_image, "evaluator:test")
+        self.assertEqual(args.image, "legacy-agent:test")
+
+    def test_subcommand_image_options_and_conflict(self) -> None:
+        parser = bench.make_parser()
+        args = parser.parse_args(
+            [
+                "run",
+                "--agent-image",
+                "agent:test",
+                "--eval-image",
+                "eval:test",
+                "--model",
+                "provider/model",
+            ]
+        )
+        with contextlib.redirect_stderr(io.StringIO()):
+            bench.resolve_image_args(parser, args)
+        self.assertEqual(args.agent_image, "agent:test")
+        self.assertEqual(args.eval_image, "eval:test")
+
+        conflicting = parser.parse_args(
+            [
+                "--image",
+                "legacy:test",
+                "--agent-image",
+                "agent:test",
+                "run",
+                "--model",
+                "provider/model",
+            ]
+        )
+        with self.assertRaises(SystemExit):
+            with contextlib.redirect_stderr(io.StringIO()):
+                bench.resolve_image_args(parser, conflicting)
+
+    def test_count_suite_families_from_private_checkout(self) -> None:
+        manifest = bench.load_locker_manifest()
+        with tempfile.TemporaryDirectory() as temp:
+            tests_dir = Path(temp)
+            (tests_dir / "manifest.json").write_text(
+                json.dumps(manifest), encoding="utf-8"
+            )
+            families, cases = bench.count_suite_families(tests_dir)
+            self.assertEqual(families, bench.EXPECTED)
+            self.assertEqual(cases, {"P0": 8, "P1": 42, "P2": 23})
+
+            (tests_dir / "manifest.json").write_text("not json", encoding="utf-8")
+            families, cases = bench.count_suite_families(tests_dir)
+            self.assertEqual(families, {tier: 0 for tier in bench.EXPECTED})
+            self.assertIsNone(cases)
+
+    def test_run_tests_uses_evaluator_image_without_host_test_mount(self) -> None:
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            workdir = root / "workdir"
+            run_dir = root / "run"
+            (workdir / "bin").mkdir(parents=True)
+            (workdir / "bin" / "locker").write_text("ok", encoding="utf-8")
+            run_dir.mkdir()
+
+            stdout = io.StringIO()
+            with contextlib.redirect_stdout(stdout):
+                result = bench.run_tests(
+                    run_dir,
+                    workdir,
+                    engine="docker",
+                    evaluator_image="evaluator:test",
+                    dry_run=True,
+                )
+
+            self.assertTrue(result["test_ok"])
+            command = stdout.getvalue()
+            self.assertIn("evaluator:test", command)
+            self.assertIn(f"{bench.EVALUATOR_TESTS_DIR}/run.py", command)
+            self.assertNotIn(":/opt/opencode-bench/tests:ro", command)
+            self.assertNotIn("locker-tests", command)
 
 
 if __name__ == "__main__":

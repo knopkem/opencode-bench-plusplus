@@ -4,7 +4,15 @@
   "title": "opencode-bench-plusplus community result",
   "description": "One completed local-model opencode-bench-plusplus run. The harness validates the result and gate fields; community evidence remains self-reported unless verified.",
   "type": "object",
-  "required": ["schema", "run_id", "started_at", "harness", "model", "run", "evidence"],
+  "required": [
+    "schema",
+    "run_id",
+    "started_at",
+    "harness",
+    "model",
+    "run",
+    "evidence"
+  ],
   "additionalProperties": true,
   "properties": {
     "schema": {
@@ -20,15 +28,26 @@
     },
     "harness": {
       "type": "object",
-      "required": ["suite", "suite_version", "fixture_seed", "hidden_tests"],
+      "required": [
+        "suite",
+        "suite_version",
+        "fixture_seed",
+        "hidden_tests"
+      ],
       "additionalProperties": true,
       "properties": {
         "commit": {
-          "type": ["string", "null"],
+          "type": [
+            "string",
+            "null"
+          ],
           "pattern": "^[0-9a-fA-F]{7,40}$"
         },
         "opencode_version": {
-          "type": ["string", "null"]
+          "type": [
+            "string",
+            "null"
+          ]
         },
         "suite": {
           "const": "opencode-bench-plusplus"
@@ -43,30 +62,103 @@
         },
         "hidden_tests": {
           "type": "object",
-          "required": ["P0", "P1", "P2"],
+          "required": [
+            "P0",
+            "P1",
+            "P2"
+          ],
           "additionalProperties": false,
           "properties": {
-            "P0": {"const": 3},
-            "P1": {"const": 7},
-            "P2": {"const": 6}
+            "P0": {
+              "const": 3
+            },
+            "P1": {
+              "const": 7
+            },
+            "P2": {
+              "const": 6
+            }
           }
+        },
+        "agent_image": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "agent_image_id": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "evaluator_image": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "evaluator_image_id": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "evaluator_suite_version": {
+          "type": [
+            "string",
+            "null"
+          ]
         }
       }
     },
     "model": {
       "type": "object",
-      "required": ["ref"],
+      "required": [
+        "ref"
+      ],
       "additionalProperties": true,
       "properties": {
-        "ref": {"type": "string", "minLength": 1},
-        "name": {"type": ["string", "null"]},
+        "ref": {
+          "type": "string",
+          "minLength": 1
+        },
+        "name": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
         "provider_type": {
           "const": "local"
         },
-        "params_b": {"type": ["number", "null"], "minimum": 0},
-        "quantization": {"type": ["string", "null"]},
-        "weights_gb": {"type": ["number", "null"], "minimum": 0},
-        "context_tokens": {"type": ["integer", "null"], "minimum": 0}
+        "params_b": {
+          "type": [
+            "number",
+            "null"
+          ],
+          "minimum": 0
+        },
+        "quantization": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "weights_gb": {
+          "type": [
+            "number",
+            "null"
+          ],
+          "minimum": 0
+        },
+        "context_tokens": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "minimum": 0
+        }
       }
     },
     "run": {
@@ -91,111 +183,477 @@
       ],
       "additionalProperties": true,
       "properties": {
-        "variant": {"type": "string", "minLength": 1},
-        "thinking": {"enum": ["on", "off", "unknown"]},
-        "reasoning_effort": {"type": ["string", "null"]},
-        "rep": {"type": "integer", "minimum": 1},
-        "outcome": {
-          "enum": ["complete", "gave_up", "incomplete", "timeout", "stalled", "error", null]
+        "variant": {
+          "type": "string",
+          "minLength": 1
         },
-        "wall_s": {"type": "number", "exclusiveMinimum": 0, "maximum": 18000},
-        "span_s": {"type": ["number", "null"], "minimum": 0},
-        "agent_s": {"type": ["number", "null"], "minimum": 0},
-        "ttft_s": {"type": ["number", "null"], "minimum": 0},
-        "think_s": {"type": ["number", "null"], "minimum": 0},
-        "output_s": {"type": ["number", "null"], "minimum": 0},
-        "model_time_s": {"type": ["number", "null"], "minimum": 0},
-        "tool_s": {"type": ["number", "null"], "minimum": 0},
-        "other_s": {"type": ["number", "null"], "minimum": 0},
-        "tool_shell_s": {"type": ["number", "null"], "minimum": 0},
-        "tool_write_s": {"type": ["number", "null"], "minimum": 0},
-        "tool_read_s": {"type": ["number", "null"], "minimum": 0},
-        "tool_other_s": {"type": ["number", "null"], "minimum": 0},
-        "think_share": {"type": ["number", "null"], "minimum": 0, "maximum": 1},
-        "output_share": {"type": ["number", "null"], "minimum": 0, "maximum": 1},
-        "tool_share": {"type": ["number", "null"], "minimum": 0, "maximum": 1},
-        "ttft_share": {"type": ["number", "null"], "minimum": 0, "maximum": 1},
-        "other_share": {"type": ["number", "null"], "minimum": 0, "maximum": 1},
-        "self_test_share": {"type": ["number", "null"], "minimum": 0, "maximum": 1},
-        "wall_ex_self_test_s": {"type": ["number", "null"], "minimum": 0},
-        "self_test_s": {"type": ["number", "null"], "minimum": 0},
-        "self_test_runs": {"type": ["integer", "null"], "minimum": 0},
-        "self_test_failures": {"type": ["integer", "null"], "minimum": 0},
-        "build_tool_s": {"type": ["number", "null"], "minimum": 0},
-        "dev_tool_s": {"type": ["number", "null"], "minimum": 0},
-        "retries": {"type": ["integer", "null"], "minimum": 0},
-        "retry_s": {"type": ["number", "null"], "minimum": 0},
-        "compactions": {"type": "integer", "minimum": 0},
-        "build_ok": {"type": "boolean"},
-        "typecheck_ok": {"type": "boolean"},
-        "test_ok": {"type": "boolean"},
-        "result_valid": {"type": "boolean"},
-        "gate_ok": {"type": "boolean"},
-        "regressions": {"type": "integer", "minimum": 0},
+        "thinking": {
+          "enum": [
+            "on",
+            "off",
+            "unknown"
+          ]
+        },
+        "reasoning_effort": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "rep": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "outcome": {
+          "enum": [
+            "complete",
+            "gave_up",
+            "incomplete",
+            "timeout",
+            "stalled",
+            "error",
+            null
+          ]
+        },
+        "wall_s": {
+          "type": "number",
+          "exclusiveMinimum": 0,
+          "maximum": 18000
+        },
+        "span_s": {
+          "type": [
+            "number",
+            "null"
+          ],
+          "minimum": 0
+        },
+        "agent_s": {
+          "type": [
+            "number",
+            "null"
+          ],
+          "minimum": 0
+        },
+        "ttft_s": {
+          "type": [
+            "number",
+            "null"
+          ],
+          "minimum": 0
+        },
+        "think_s": {
+          "type": [
+            "number",
+            "null"
+          ],
+          "minimum": 0
+        },
+        "output_s": {
+          "type": [
+            "number",
+            "null"
+          ],
+          "minimum": 0
+        },
+        "model_time_s": {
+          "type": [
+            "number",
+            "null"
+          ],
+          "minimum": 0
+        },
+        "tool_s": {
+          "type": [
+            "number",
+            "null"
+          ],
+          "minimum": 0
+        },
+        "other_s": {
+          "type": [
+            "number",
+            "null"
+          ],
+          "minimum": 0
+        },
+        "tool_shell_s": {
+          "type": [
+            "number",
+            "null"
+          ],
+          "minimum": 0
+        },
+        "tool_write_s": {
+          "type": [
+            "number",
+            "null"
+          ],
+          "minimum": 0
+        },
+        "tool_read_s": {
+          "type": [
+            "number",
+            "null"
+          ],
+          "minimum": 0
+        },
+        "tool_other_s": {
+          "type": [
+            "number",
+            "null"
+          ],
+          "minimum": 0
+        },
+        "think_share": {
+          "type": [
+            "number",
+            "null"
+          ],
+          "minimum": 0,
+          "maximum": 1
+        },
+        "output_share": {
+          "type": [
+            "number",
+            "null"
+          ],
+          "minimum": 0,
+          "maximum": 1
+        },
+        "tool_share": {
+          "type": [
+            "number",
+            "null"
+          ],
+          "minimum": 0,
+          "maximum": 1
+        },
+        "ttft_share": {
+          "type": [
+            "number",
+            "null"
+          ],
+          "minimum": 0,
+          "maximum": 1
+        },
+        "other_share": {
+          "type": [
+            "number",
+            "null"
+          ],
+          "minimum": 0,
+          "maximum": 1
+        },
+        "self_test_share": {
+          "type": [
+            "number",
+            "null"
+          ],
+          "minimum": 0,
+          "maximum": 1
+        },
+        "wall_ex_self_test_s": {
+          "type": [
+            "number",
+            "null"
+          ],
+          "minimum": 0
+        },
+        "self_test_s": {
+          "type": [
+            "number",
+            "null"
+          ],
+          "minimum": 0
+        },
+        "self_test_runs": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "minimum": 0
+        },
+        "self_test_failures": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "minimum": 0
+        },
+        "build_tool_s": {
+          "type": [
+            "number",
+            "null"
+          ],
+          "minimum": 0
+        },
+        "dev_tool_s": {
+          "type": [
+            "number",
+            "null"
+          ],
+          "minimum": 0
+        },
+        "retries": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "minimum": 0
+        },
+        "retry_s": {
+          "type": [
+            "number",
+            "null"
+          ],
+          "minimum": 0
+        },
+        "compactions": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "build_ok": {
+          "type": "boolean"
+        },
+        "typecheck_ok": {
+          "type": "boolean"
+        },
+        "test_ok": {
+          "type": "boolean"
+        },
+        "result_valid": {
+          "type": "boolean"
+        },
+        "gate_ok": {
+          "type": "boolean"
+        },
+        "regressions": {
+          "type": "integer",
+          "minimum": 0
+        },
         "counts": {
           "type": "object",
-          "required": ["P0", "P1", "P2"],
+          "required": [
+            "P0",
+            "P1",
+            "P2"
+          ],
           "additionalProperties": false,
           "properties": {
-            "P0": {"$ref": "#/$defs/count"},
-            "P1": {"$ref": "#/$defs/count"},
-            "P2": {"$ref": "#/$defs/count"}
+            "P0": {
+              "$ref": "#/$defs/count"
+            },
+            "P1": {
+              "$ref": "#/$defs/count"
+            },
+            "P2": {
+              "$ref": "#/$defs/count"
+            }
           }
         },
-        "tier_cases": {"type": "object"},
-        "subcases": {"$ref": "#/$defs/count"},
-        "headroom": {"$ref": "#/$defs/count"},
-        "quality": {"type": "number", "minimum": 0, "maximum": 1},
-        "eligible": {"type": "boolean"},
-        "steps": {"type": ["integer", "null"], "minimum": 0},
-        "input_tokens": {"type": ["integer", "null"], "minimum": 0},
-        "output_tokens": {"type": ["integer", "null"], "minimum": 0},
-        "reasoning_tokens": {"type": ["integer", "null"], "minimum": 0},
-        "cache_read_tokens": {"type": ["integer", "null"], "minimum": 0},
-        "cache_write_tokens": {"type": ["integer", "null"], "minimum": 0},
-        "compaction_tokens": {"type": ["integer", "null"], "minimum": 0},
-        "total_tokens": {"type": ["integer", "null"], "minimum": 0},
-        "max_request_tokens": {"type": ["integer", "null"], "minimum": 0},
-        "mean_request_tokens": {"type": ["number", "null"], "minimum": 0},
-        "gen_tokens_per_s": {"type": ["number", "null"], "minimum": 0},
-        "gen_tokens_per_s_median": {"type": ["number", "null"], "minimum": 0},
-        "tokens_per_step": {"type": ["number", "null"], "minimum": 0},
-        "cache_hit_rate": {"type": ["number", "null"], "minimum": 0, "maximum": 1},
-        "cost_usd": {"type": ["number", "null"], "minimum": 0},
-        "hardware": {"type": ["string", "null"], "maxLength": 300},
-        "notes": {"type": ["string", "null"]}
+        "tier_cases": {
+          "type": "object"
+        },
+        "subcases": {
+          "$ref": "#/$defs/count"
+        },
+        "headroom": {
+          "$ref": "#/$defs/count"
+        },
+        "quality": {
+          "type": "number",
+          "minimum": 0,
+          "maximum": 1
+        },
+        "eligible": {
+          "type": "boolean"
+        },
+        "steps": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "minimum": 0
+        },
+        "input_tokens": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "minimum": 0
+        },
+        "output_tokens": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "minimum": 0
+        },
+        "reasoning_tokens": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "minimum": 0
+        },
+        "cache_read_tokens": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "minimum": 0
+        },
+        "cache_write_tokens": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "minimum": 0
+        },
+        "compaction_tokens": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "minimum": 0
+        },
+        "total_tokens": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "minimum": 0
+        },
+        "max_request_tokens": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "minimum": 0
+        },
+        "mean_request_tokens": {
+          "type": [
+            "number",
+            "null"
+          ],
+          "minimum": 0
+        },
+        "gen_tokens_per_s": {
+          "type": [
+            "number",
+            "null"
+          ],
+          "minimum": 0
+        },
+        "gen_tokens_per_s_median": {
+          "type": [
+            "number",
+            "null"
+          ],
+          "minimum": 0
+        },
+        "tokens_per_step": {
+          "type": [
+            "number",
+            "null"
+          ],
+          "minimum": 0
+        },
+        "cache_hit_rate": {
+          "type": [
+            "number",
+            "null"
+          ],
+          "minimum": 0,
+          "maximum": 1
+        },
+        "cost_usd": {
+          "type": [
+            "number",
+            "null"
+          ],
+          "minimum": 0
+        },
+        "hardware": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "maxLength": 300
+        },
+        "notes": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
       }
     },
     "evidence": {
       "type": "object",
-      "required": ["level"],
+      "required": [
+        "level"
+      ],
       "additionalProperties": true,
       "properties": {
-        "level": {"enum": ["self-reported", "verified"]},
+        "level": {
+          "enum": [
+            "self-reported",
+            "verified"
+          ]
+        },
         "report_url": {
-          "type": ["string", "null"],
+          "type": [
+            "string",
+            "null"
+          ],
           "pattern": "^https://"
         },
         "score_sha256": {
-          "type": ["string", "null"],
+          "type": [
+            "string",
+            "null"
+          ],
           "pattern": "^[0-9a-fA-F]{64}$"
         },
-        "notes": {"type": ["string", "null"]}
+        "notes": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
       }
     },
-    "issue": {"type": "integer"},
-    "issue_url": {"type": "string"},
-    "submitter": {"type": "string"},
-    "submitted_at": {"type": "string"}
+    "issue": {
+      "type": "integer"
+    },
+    "issue_url": {
+      "type": "string"
+    },
+    "submitter": {
+      "type": "string"
+    },
+    "submitted_at": {
+      "type": "string"
+    }
   },
   "$defs": {
     "count": {
       "type": "object",
-      "required": ["pass", "total"],
+      "required": [
+        "pass",
+        "total"
+      ],
       "additionalProperties": false,
       "properties": {
-        "pass": {"type": "integer", "minimum": 0},
-        "total": {"type": "integer", "minimum": 0}
+        "pass": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "total": {
+          "type": "integer",
+          "minimum": 0
+        }
       }
     }
   }

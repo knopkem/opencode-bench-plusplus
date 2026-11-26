@@ -12,7 +12,12 @@
       "P0": 3,
       "P1": 7,
       "P2": 6
-    }
+    },
+    "agent_image": null,
+    "agent_image_id": null,
+    "evaluator_image": null,
+    "evaluator_image_id": null,
+    "evaluator_suite_version": null
   },
   "model": {
     "ref": "strata/swift-1.5-iq3_xxs",
@@ -39,7 +44,7 @@
     "tool_s": 21.425,
     "other_s": 17.447,
     "think_share": 0.3673,
-    "output_share": 0.4970,
+    "output_share": 0.497,
     "tool_share": 0.0245,
     "ttft_share": 0.0913,
     "other_share": 0.0199,
@@ -60,16 +65,41 @@
     "gate_ok": true,
     "regressions": 0,
     "counts": {
-      "P0": {"pass": 3, "total": 3},
-      "P1": {"pass": 2, "total": 7},
-      "P2": {"pass": 3, "total": 5}
+      "P0": {
+        "pass": 3,
+        "total": 3
+      },
+      "P1": {
+        "pass": 2,
+        "total": 7
+      },
+      "P2": {
+        "pass": 3,
+        "total": 5
+      }
     },
     "tier_cases": {
-      "P1": {"pass": 21, "total": 42, "scored_pass": 19, "scored_total": 40},
-      "P2": {"pass": 17, "total": 23, "scored_pass": 12, "scored_total": 18}
+      "P1": {
+        "pass": 21,
+        "total": 42,
+        "scored_pass": 19,
+        "scored_total": 40
+      },
+      "P2": {
+        "pass": 17,
+        "total": 23,
+        "scored_pass": 12,
+        "scored_total": 18
+      }
     },
-    "subcases": {"pass": 38, "total": 65},
-    "headroom": {"pass": 31, "total": 58},
+    "subcases": {
+      "pass": 38,
+      "total": 65
+    },
+    "headroom": {
+      "pass": 31,
+      "total": 58
+    },
     "quality": 0.6021645022,
     "eligible": false,
     "steps": 31,

@@ -53,7 +53,12 @@ body:
               "P0": 3,
               "P1": 7,
               "P2": 6
-            }
+            },
+            "agent_image": null,
+            "agent_image_id": null,
+            "evaluator_image": null,
+            "evaluator_image_id": null,
+            "evaluator_suite_version": null
           },
           "model": {
             "ref": "provider/model",

@@ -43,6 +43,9 @@ Important benchmark values:
 - The current internal manifest version is `suite_version: locker-v5` with
   `fixture_seed: 20261106`.
 - `harness.hidden_tests` counts families: P0 3, P1 7, P2 6.
+- Copy `harness.agent_image`, `agent_image_id`, `evaluator_image`,
+  `evaluator_image_id` and `evaluator_suite_version` from `score.json` when
+  they are available so the result can be tied to an evaluator-suite version.
 - `run.counts` counts scored families: P0 3/3 is the gate, P1 7 and P2 5
   have seed-normalised headroom.
 - `run.quality`, `run.eligible`, `run.gate_ok`, `run.regressions`,
