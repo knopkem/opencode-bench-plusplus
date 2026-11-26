@@ -35,7 +35,11 @@ recovery; the invariants below are the v5 catalog.
 - `docker/evaluator.Dockerfile` is the public recipe that adds the private suite
   to a separate evaluator image via a named `tests` build context.
 - `submissions/` and `.github/` define the public issue schema/template and the
-  GitHub Pages community leaderboard workflow.
+  GitHub Pages community leaderboard workflow. The Pages workflow needs
+  `actions: read` in addition to `contents: read`, `issues: write`,
+  `pages: write` and `id-token: write`: the deploy job polls for the
+  eventually-consistent `github-pages` artifact and retries one failed
+  `deploy-pages` attempt. Do not collapse build and deploy back into one job.
 - `tests/test_bench.py` covers leaderboard metrics, benchmark scoring, image
   migration and community-submission validation.
 - `runs/`, `results-opencode-bench-plusplus.csv`,
