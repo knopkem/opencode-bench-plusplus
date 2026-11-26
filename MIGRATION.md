@@ -1,12 +1,11 @@
 # Migration Plan: Public Harness with a Separate Evaluator Image
 
-Status: harness/image split implemented locally; private evaluator repository,
-image releases and the public history rewrite are in progress  
+Status: public history rewritten and force-pushed; private evaluator repository created; agent image published publicly; evaluator image published (package visibility flip remains an owner action)  
 Date: 2026-11-26
 
 ## 0. Current implementation state
 
-Implemented locally:
+Implemented:
 
 - `bench.py` uses separate agent/build and evaluator image configuration,
   defaults to the public GHCR `edge` images, supports `build-eval`, validates
@@ -28,27 +27,47 @@ Implemented locally:
 - Public documentation, submission metadata and regression tests reflect the
   split.
 
+Completed:
+
+- The migration was committed and the public history was rewritten with
+  `git-filter-repo` (46 commits parsed), verified for removed paths and
+  distinctive hidden-suite content locally and against a fresh mirror of the
+  remote, then force-pushed (`f69fd29` -> `a9a2417`).
+- The private pre-rewrite bundle, ref map, old-to-new commit map and
+  verification records are stored under `.private-eval/history/`.
+- The GitHub audit found no pull requests, no releases, no leaked failure
+  details in any of the 46 result issues, and only `github-pages` deployment
+  artifacts.
+- `ghcr.io/knopkem/opencode-bench-plusplus-agent:edge` was built and pushed
+  by the Agent image workflow (multi-arch amd64+arm64, index digest
+  `sha256:1b5653e3…22261eb`). The package inherited public visibility from the
+  public repository; anonymous manifest access returns 200.
+- `ghcr.io/knopkem/opencode-bench-plusplus-eval:edge` was built from
+  `knopkem/opencode-bench-plusplus-eval`, passed the private reference gate in
+  CI (73/73 subcases), and was pushed (multi-arch amd64+arm64, index digest
+  `sha256:47f12de9…c077eb15`).
+- Local validation passed: harness unit tests, `check` against both the local
+  and the published GHCR images, oracle unit tests, reference 73/73 in the
+  evaluator image, untouched-seed baseline match (15/73, no mismatches),
+  rescore parity on a stored run, submission/site validation, actionlint, and
+  a clean-clone smoke test.
+
 Kept public deliberately: the locker manifest and seed baseline contain family
 and subcase identifiers and seed pass/fail flags, not test logic or
 assertions. The harness needs them for Docker-less scoring, submission
 validation, reporting and leaderboard commands, and `check` verifies that the
 evaluator image's baked manifest is byte-identical. The same information is
-recoverable from the public evaluator image in any case.
+recoverable from the evaluator image in any case.
 
-Pending:
+Still pending because it requires a repository-owner action:
 
-1. Create the private `knopkem/opencode-bench-plusplus-eval` repository and
-   push the staged `.private-eval/` content.
-2. Build and validate the agent and evaluator images; run the reference suite
-   (73/73), the seed-baseline comparison and the oracle unit tests.
-3. Rewrite all public branches with `git-filter-repo`, verify, force-push and
-   keep the private pre-rewrite bundle and old-to-new commit map under
-   `.private-eval/history/`.
-4. Publish the agent image and make its package public; publish the evaluator
-   image and keep its package private until the owner explicitly changes
-   visibility.
-5. Re-run the GitHub issue/artifact audit immediately before changing any
-   repository visibility.
+1. Make the `opencode-bench-plusplus-eval` package public in the GitHub
+   Packages web UI (the workflow token and the available personal tokens
+   cannot manage user-package visibility; the package inherited private
+   visibility from the private repository). Until then, pulling the evaluator
+   image requires registry authentication. Treat the evaluator image as
+   public-but-less-discoverable once flipped: anyone can inspect its layers
+   and recover the suite.
 
 ## 1. Purpose and threat model
 
