@@ -10,6 +10,14 @@ useful metrics.
 [View the community leaderboard](https://knopkem.github.io/opencode-bench-plusplus/) ·
 [Submit a result](https://github.com/knopkem/opencode-bench-plusplus/issues/new?template=benchmark-result.yml)
 
+## Related benchmarks
+
+The OpenCode Bench suite has three difficulty tiers:
+
+- **[opencode-bench](https://github.com/knopkem/opencode-bench)** — **lite**: build a browser app from a starter project.
+- **[opencode-bench-plusplus](https://github.com/knopkem/opencode-bench-plusplus)** (this repo) — **medium**: make a Go object store durable and protocol-correct.
+- **[opencode-bench-htj2k](https://github.com/knopkem/opencode-bench-htj2k)** — **hard**: optimise a pure-Rust HTJ2K codec for lossless encode/decode throughput.
+
 There is no model list in this repo. `bench.py` reads the local `opencode`
 configuration, so local providers such as LM Studio, llama.cpp and MLX appear
 automatically with your own hardware and variants.
