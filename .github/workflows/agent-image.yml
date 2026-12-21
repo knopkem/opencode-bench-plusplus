@@ -64,7 +64,7 @@ jobs:
         run: |
           ./bench.py build \
             --agent-image "${{ steps.image.outputs.reference }}" \
-            --opencode-version "${{ vars.OPENCODE_VERSION || '2.2.5' }}"
+            --opencode-version "${{ vars.OPENCODE_VERSION || '2.6.6' }}"
 
       - name: Verify the agent image
         run: |
@@ -89,7 +89,7 @@ jobs:
             --push \
             -f docker/agent.Dockerfile \
             -t "${{ steps.image.outputs.reference }}" \
-            --build-arg "OPENCODE_VERSION=${{ vars.OPENCODE_VERSION || '2.2.5' }}" \
+            --build-arg "OPENCODE_VERSION=${{ vars.OPENCODE_VERSION || '2.6.6' }}" \
             .
 
       - name: Verify the published architectures

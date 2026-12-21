@@ -98,8 +98,9 @@ provider uses an additional API or authentication host, approve it explicitly:
 ```
 
 The option is repeatable and accepts URLs, hostnames, IP addresses, and explicit
-ports. It does not disable the network policy. For a provider on the host, use a
-container-reachable address such as `host.docker.internal`, not `127.0.0.1`.
+ports. It does not disable the network policy. A model provider configured with
+a loopback URL is routed through the trusted proxy to the host gateway, so the
+OpenCode configuration does not need to be changed for the benchmark.
 Requests denied by the proxy are recorded in `egress.log`; attempts to reach
 evaluation sources make the run ineligible without discarding its test-quality
 results. Direct connections have no route outside the internal network.

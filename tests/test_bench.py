@@ -235,20 +235,192 @@ class AgentNetworkTests(unittest.TestCase):
         ):
             bench.resolve_agent_allowlist("custom/model", Path("/config"), ["ghcr.io"])
 
-    def test_loopback_model_url_fails_with_host_guidance(self) -> None:
+    def test_loopback_model_url_is_routed_through_host_gateway(self) -> None:
         info = {
             "providers": {
                 "local": {
-                    "settings": {"baseURL": "http://127.0.0.1:8080/v1"},
-                    "models": {"model": {}},
+                    "settings": {
+                        "baseURL": "http://127.0.0.1:8080/v1",
+                        "apiKey": "super-secret",
+                    },
+                    "models": {
+                        "model": {},
+                        "other": {"settings": {"baseURL": "http://localhost:9999/v1"}},
+                    },
+                }
+            }
+        }
+        with mock.patch.object(bench, "load_config_info", return_value=info):
+            allowlist = bench.resolve_agent_allowlist("local/model", Path("/config"), [])
+            overrides = bench.loopback_config_overrides("local/model", Path("/config"))
+            host_headers = bench.loopback_host_headers("local/model", Path("/config"))
+        self.assertEqual(allowlist["host.docker.internal"], [8080])
+        self.assertNotIn("127.0.0.1", allowlist)
+        self.assertEqual(
+            overrides,
+            {
+                "providers": {
+                    "local": {
+                        "settings": {"baseURL": "http://host.docker.internal:8080/v1"},
+                    }
+                }
+            },
+        )
+        self.assertEqual(host_headers, {"host.docker.internal:8080": "127.0.0.1:8080"})
+        self.assertNotIn("super-secret", json.dumps(overrides))
+
+    def test_loopback_config_overrides_support_ipv6_and_model_urls(self) -> None:
+        info = {
+            "providers": {
+                "local": {
+                    "settings": {"baseURL": "http://[::1]:8000/v1"},
+                    "models": {
+                        "m1": {"settings": {"baseURL": "http://localhost:8001/v1"}},
+                    },
+                },
+                "remote": {
+                    "settings": {"baseURL": "http://192.168.1.20:8000/v1"},
+                    "models": {"m1": {}},
+                },
+            }
+        }
+        with mock.patch.object(bench, "load_config_info", return_value=info):
+            local_overrides = bench.loopback_config_overrides("local/m1", Path("/config"))
+            local_headers = bench.loopback_host_headers("local/m1", Path("/config"))
+            remote_overrides = bench.loopback_config_overrides("remote/m1", Path("/config"))
+            remote_headers = bench.loopback_host_headers("remote/m1", Path("/config"))
+        self.assertEqual(
+            local_overrides,
+            {
+                "providers": {
+                    "local": {
+                        "settings": {"baseURL": "http://host.docker.internal:8000/v1"},
+                        "models": {
+                            "m1": {"settings": {"baseURL": "http://host.docker.internal:8001/v1"}},
+                        },
+                    }
+                }
+            },
+        )
+        self.assertEqual(
+            local_headers,
+            {
+                "host.docker.internal:8000": "[::1]:8000",
+                "host.docker.internal:8001": "localhost:8001",
+            },
+        )
+        self.assertEqual(remote_overrides, {})
+        self.assertEqual(remote_headers, {})
+        self.assertIsNone(bench.rewrite_loopback_url("http://user:pass@127.0.0.1:8000/v1"))
+
+    def test_v1_provider_key_is_not_recognized(self) -> None:
+        info = {
+            "provider": {
+                "local": {
+                    "options": {"baseURL": "http://127.0.0.1:8000/v1"},
+                    "models": {"m1": {}},
                 }
             }
         }
         with (
             mock.patch.object(bench, "load_config_info", return_value=info),
-            self.assertRaisesRegex(SystemExit, "host.docker.internal"),
+            mock.patch.object(bench, "load_models_dev", return_value={}),
+            self.assertRaisesRegex(SystemExit, "--allow-host"),
         ):
-            bench.resolve_agent_allowlist("local/model", Path("/config"), [])
+            bench.resolve_agent_allowlist("local/m1", Path("/config"), [])
+
+    def test_builtin_local_provider_defaults_route_through_host_gateway(self) -> None:
+        with (
+            mock.patch.object(bench, "load_config_info", return_value={}),
+            mock.patch.object(bench, "load_models_dev", return_value={}),
+        ):
+            allowlist = bench.resolve_agent_allowlist("ollama/qwen3:32b", Path("/config"), [])
+            overrides = bench.loopback_config_overrides("ollama/qwen3:32b", Path("/config"))
+            headers = bench.loopback_host_headers("ollama/qwen3:32b", Path("/config"))
+        self.assertEqual(allowlist["host.docker.internal"], [11434])
+        self.assertEqual(
+            overrides,
+            {
+                "providers": {
+                    "ollama": {
+                        "settings": {"baseURL": "http://host.docker.internal:11434"},
+                    }
+                }
+            },
+        )
+        self.assertEqual(headers, {"host.docker.internal:11434": "127.0.0.1:11434"})
+
+    def test_load_config_info_deep_merges_multiple_sources(self) -> None:
+        sources = [
+            {
+                "type": "document",
+                "info": {
+                    "providers": {
+                        "ollama": {"settings": {"baseURL": "http://127.0.0.1:11434/v1"}},
+                        "custom": {"settings": {"baseURL": "http://127.0.0.1:9000/v1"}},
+                    }
+                },
+            },
+            {
+                "type": "document",
+                "info": {
+                    "providers": {
+                        "custom": {"settings": {"baseURL": "http://localhost:9001/v1"}},
+                    }
+                },
+            },
+        ]
+        completed = mock.Mock(returncode=0, stdout=json.dumps(sources))
+        with mock.patch.object(bench.subprocess, "run", return_value=completed):
+            info = bench.load_config_info(Path("/config"))
+        self.assertEqual(
+            info["providers"]["ollama"]["settings"]["baseURL"],
+            "http://127.0.0.1:11434/v1",
+        )
+        self.assertEqual(
+            info["providers"]["custom"]["settings"]["baseURL"],
+            "http://localhost:9001/v1",
+        )
+
+    def test_load_config_info_ignores_v1_flat_object_dump(self) -> None:
+        completed = mock.Mock(
+            returncode=0,
+            stdout=json.dumps({"provider": {"local": {"options": {"baseURL": "http://127.0.0.1:8000/v1"}}}}),
+        )
+        with mock.patch.object(bench.subprocess, "run", return_value=completed):
+            self.assertEqual(bench.load_config_info(Path("/config")), {})
+
+    def test_require_opencode_v2_rejects_v1_and_accepts_v2(self) -> None:
+        v1 = mock.Mock(returncode=0, stdout="opencode v1.17.7\n", stderr="")
+        with (
+            mock.patch.object(bench.subprocess, "run", return_value=v1),
+            self.assertRaisesRegex(SystemExit, "1.17.7.*>= 2.0"),
+        ):
+            bench.require_opencode_v2()
+
+        v2 = mock.Mock(returncode=0, stdout="opencode v2.6.6\n", stderr="")
+        with mock.patch.object(bench.subprocess, "run", return_value=v2):
+            self.assertEqual(bench.require_opencode_v2(), (2, 6, 6))
+
+    def test_agent_config_content_uses_v2_permissions_and_pure_mode(self) -> None:
+        default_cfg = json.loads(bench.agent_config_content())
+        self.assertEqual(
+            default_cfg["permissions"],
+            [
+                {"action": "webfetch", "resource": "*", "effect": "deny"},
+                {"action": "websearch", "resource": "*", "effect": "deny"},
+            ],
+        )
+        self.assertFalse(default_cfg["websearch"])
+        self.assertNotIn("plugins", default_cfg)
+
+        pure_cfg = json.loads(bench.agent_config_content(pure=True))
+        self.assertEqual(pure_cfg["plugins"], [])
+
+        cmd = bench.agent_command(
+            argparse.Namespace(variant="medium", agent=None, pure=True)
+        )
+        self.assertNotIn("--pure", cmd)
 
     def test_endpoint_parser_supports_lan_ports_and_rejects_credentials(self) -> None:
         self.assertEqual(bench.parse_endpoint("http://192.168.1.5:8000/v1"), ("192.168.1.5", 8000))
@@ -284,19 +456,30 @@ class AgentNetworkTests(unittest.TestCase):
                     root / "data",
                     root / "run",
                     env_names={"API_KEY", "HTTP_PROXY", "OPENCODE_CONFIG_CONTENT"},
-                    allowlist={"api.example.com": [443]},
+                    allowlist={"host.docker.internal": [8000]},
                     args=args,
+                    config_overrides={
+                        "providers": {
+                            "custom": {
+                                "settings": {"baseURL": "http://host.docker.internal:8000/v1"}
+                            }
+                        }
+                    },
+                    host_headers={"host.docker.internal:8000": "127.0.0.1:8000"},
                 )
             popen.assert_not_called()
 
         command = output.getvalue()
         self.assertIn("network create --internal", command)
+        self.assertIn("--host-header host.docker.internal:8000=127.0.0.1:8000", command)
         self.assertIn("HTTPS_PROXY=http://egress-proxy:8080", command)
         self.assertIn("-e API_KEY", command)
         self.assertNotIn("API_KEY=", command)
         self.assertNotIn("-e HTTP_PROXY -e", command)
         self.assertNotIn("-e OPENCODE_CONFIG_CONTENT -e", command)
         self.assertIn("OPENCODE_CONFIG_CONTENT=", command)
+        self.assertIn("http://host.docker.internal:8000/v1", command)
+        self.assertIn("NO_PROXY=127.0.0.1,::1,localhost", command)
         self.assertFalse(result["integrity_violation"])
 
     def test_egress_audit_separates_integrity_from_other_denials(self) -> None:
@@ -493,6 +676,107 @@ class SessionMetricTests(unittest.TestCase):
 
         self.assertEqual(metrics["metrics_source"], "db")
         self.assertAlmostEqual(metrics["model_time_s"], 2.0, places=6)
+
+    def test_read_session_metrics_supports_opencode_2_6_session_part_table(self) -> None:
+        with tempfile.TemporaryDirectory() as temp:
+            data_dir = Path(temp) / "opencode-data"
+            data_dir.mkdir()
+            connection = sqlite3.connect(data_dir / "opencode.db")
+            connection.execute(
+                "create table session_message ("
+                "id text primary key, type text, seq integer, time_created integer, data text)"
+            )
+            connection.execute(
+                "create table session_part ("
+                "message_id text, ordinal integer, type text, time_created integer, data text)"
+            )
+            connection.execute(
+                "insert into session_message values (?, ?, ?, ?, ?)",
+                ("msg_u", "user", 1, 0, json.dumps({"time": {"created": 0}})),
+            )
+            connection.execute(
+                "insert into session_message values (?, ?, ?, ?, ?)",
+                (
+                    "msg_a1",
+                    "assistant",
+                    2,
+                    1000,
+                    json.dumps(
+                        {
+                            "time": {"created": 1000, "streamed": 2200, "completed": 2300},
+                            "tokens": {
+                                "input": 100,
+                                "output": 40,
+                                "reasoning": 60,
+                                "cache": {"read": 0, "write": 0},
+                            },
+                            "content": [],
+                        }
+                    ),
+                ),
+            )
+            connection.execute(
+                "insert into session_part values (?, ?, ?, ?, ?)",
+                (
+                    "msg_a1",
+                    0,
+                    "reasoning",
+                    1200,
+                    json.dumps(
+                        {
+                            "type": "reasoning",
+                            "text": "thinking",
+                            "time": {"created": 1200, "completed": 1600},
+                        }
+                    ),
+                ),
+            )
+            # OpenCode 2.6 text parts omit data.time and rely on session_part.time_created.
+            connection.execute(
+                "insert into session_part values (?, ?, ?, ?, ?)",
+                (
+                    "msg_a1",
+                    1,
+                    "text",
+                    1600,
+                    json.dumps({"type": "text", "text": "running tests"}),
+                ),
+            )
+            connection.execute(
+                "insert into session_part values (?, ?, ?, ?, ?)",
+                (
+                    "msg_a1",
+                    2,
+                    "tool",
+                    1700,
+                    json.dumps(
+                        {
+                            "type": "tool",
+                            "name": "shell",
+                            "state": {
+                                "input": {"command": "go test ./..."},
+                                "content": [{"type": "text", "text": "ok"}],
+                                "metadata": {"exit": 0},
+                            },
+                            "time": {"created": 1700, "ran": 1800, "completed": 2250},
+                        }
+                    ),
+                ),
+            )
+            connection.commit()
+            connection.close()
+
+            metrics = bench.read_session_metrics(data_dir, 10.0)
+
+        self.assertTrue(metrics["available"])
+        self.assertEqual(metrics["assistant_steps"], 1)
+        self.assertAlmostEqual(metrics["ttft_s"], 0.2, places=6)
+        self.assertAlmostEqual(metrics["think_s"], 0.4, places=6)
+        self.assertAlmostEqual(metrics["output_s"], 0.6, places=6)
+        self.assertAlmostEqual(metrics["tool_shell_s"], 0.45, places=6)
+        self.assertAlmostEqual(metrics["self_test_s"], 0.45, places=6)
+        self.assertEqual(metrics["self_test_runs"], 1)
+        self.assertEqual(metrics["self_test_failures"], 0)
 
     def test_compute_metrics_leaves_model_time_unknown_without_db(self) -> None:
         with tempfile.TemporaryDirectory() as temp:

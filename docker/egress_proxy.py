@@ -137,6 +137,43 @@ def parse_http_target(target: str) -> tuple[str, int, str, str]:
     return host, port, request_target, host_header
 
 
+def parse_host_header_override(spec: str) -> tuple[tuple[str, int], str]:
+    """Parse HOST:PORT=HEADER_HOST[:PORT] for loopback Host header preservation."""
+    if "=" not in spec or any(char.isspace() for char in spec):
+        raise DestinationError("invalid --host-header mapping")
+    target_part, header_part = spec.split("=", 1)
+    if not target_part or not header_part or "=" in header_part:
+        raise DestinationError("invalid --host-header mapping")
+    target = parse_connect_target(target_part)
+    try:
+        parsed = urlsplit(f"http://{header_part}")
+        if (
+            not parsed.netloc
+            or parsed.username is not None
+            or parsed.password is not None
+            or parsed.path
+            or parsed.query
+            or parsed.fragment
+            or parsed.hostname is None
+        ):
+            raise DestinationError("invalid Host header value")
+        header_host = normalize_host(parsed.hostname)
+        header_port = parsed.port
+    except (ValueError, UnicodeError) as exc:
+        if isinstance(exc, DestinationError):
+            raise
+        raise DestinationError("invalid Host header value") from exc
+    if header_port is not None and not 1 <= header_port <= 65535:
+        raise DestinationError("invalid Host header port")
+    display_host = f"[{header_host}]" if ":" in header_host else header_host
+    formatted = (
+        display_host
+        if header_port is None or header_port == 80
+        else f"{display_host}:{header_port}"
+    )
+    return target, formatted
+
+
 def load_allowlist(path: str) -> dict[str, frozenset[int]]:
     with open(path, "r", encoding="utf-8") as allowlist_file:
         raw: Any = json.load(allowlist_file)
@@ -165,6 +202,20 @@ def destination_allowed(
     allowlist: dict[str, frozenset[int]], host: str, port: int
 ) -> bool:
     return port in allowlist.get(host, frozenset())
+
+
+def upstream_host_for(
+    allowlist: dict[str, frozenset[int]], host: str, port: int
+) -> str | None:
+    if destination_allowed(allowlist, host, port):
+        return host
+    try:
+        loopback = ipaddress.ip_address(host).is_loopback
+    except ValueError:
+        loopback = host == "localhost" or host.endswith(".localhost")
+    if loopback and destination_allowed(allowlist, "host.docker.internal", port):
+        return "host.docker.internal"
+    return None
 
 
 def log_decision(event: str, method: str, host: str, port: int | None) -> None:
@@ -196,8 +247,10 @@ class EgressProxyServer(ThreadingHTTPServer):
         self,
         server_address: tuple[str, int],
         allowlist: dict[str, frozenset[int]],
+        host_headers: dict[tuple[str, int], str] | None = None,
     ) -> None:
         self.allowlist = allowlist
+        self.host_headers = dict(host_headers or {})
         super().__init__(server_address, EgressProxyHandler)
 
     def handle_error(self, request: Any, client_address: Any) -> None:
@@ -241,13 +294,14 @@ class EgressProxyHandler(BaseHTTPRequestHandler):
             self._deny()
             return
 
-        if not destination_allowed(self.server.allowlist, host, port):
+        upstream_host = upstream_host_for(self.server.allowlist, host, port)
+        if upstream_host is None:
             self._deny(host, port)
             return
         log_decision("allow", self.command, host, port)
 
         try:
-            upstream = socket.create_connection((host, port), CONNECT_TIMEOUT)
+            upstream = socket.create_connection((upstream_host, port), CONNECT_TIMEOUT)
         except OSError:
             self._send_simple(502, "Bad Gateway")
             return
@@ -294,7 +348,8 @@ class EgressProxyHandler(BaseHTTPRequestHandler):
             self._deny()
             return
 
-        if not destination_allowed(self.server.allowlist, host, port):
+        upstream_host = upstream_host_for(self.server.allowlist, host, port)
+        if upstream_host is None:
             self._deny(host, port)
             return
         log_decision("allow", self.command, host, port)
@@ -308,9 +363,14 @@ class EgressProxyHandler(BaseHTTPRequestHandler):
             self.close_connection = True
             return
 
-        upstream = http.client.HTTPConnection(host, port, timeout=CONNECT_TIMEOUT)
+        upstream = http.client.HTTPConnection(upstream_host, port, timeout=CONNECT_TIMEOUT)
         response_started = False
         try:
+            upstream.connect()
+            if upstream.sock is not None:
+                # Local LLM prefill before response headers and SSE streams can stay
+                # idle well past CONNECT_TIMEOUT; only the TCP connect is bounded.
+                upstream.sock.settimeout(None)
             skip = HOP_BY_HOP_HEADERS | connection_header_tokens(self.headers)
             upstream.putrequest(
                 self.command,
@@ -318,21 +378,23 @@ class EgressProxyHandler(BaseHTTPRequestHandler):
                 skip_host=True,
                 skip_accept_encoding=True,
             )
-            upstream.putheader("Host", host_header)
+            upstream_host_header = self.server.host_headers.get((host, port), host_header)
+            upstream.putheader("Host", upstream_host_header)
             for name, value in self.headers.items():
                 lower_name = name.lower()
                 if lower_name in skip or lower_name in {"host", "content-length"}:
                     continue
                 upstream.putheader(name, value)
-            if self.headers.get("Content-Length") is not None:
+            if (
+                self.headers.get("Content-Length") is not None
+                or self.headers.get("Transfer-Encoding") is not None
+                or body
+            ):
                 upstream.putheader("Content-Length", str(len(body)))
             upstream.putheader("Connection", "close")
             upstream.endheaders(body if body else None)
 
             response = upstream.getresponse()
-            if upstream.sock is not None:
-                # A response may be a long-lived, idle event stream.
-                upstream.sock.settimeout(None)
             self.close_connection = True
             response_started = True
             self.send_response(response.status, response.reason)
@@ -345,11 +407,13 @@ class EgressProxyHandler(BaseHTTPRequestHandler):
             self.end_headers()
 
             if self.command != "HEAD":
+                self.connection.settimeout(None)
                 while True:
-                    chunk = response.read(RELAY_BUFFER_SIZE)
+                    chunk = response.read1(RELAY_BUFFER_SIZE)
                     if not chunk:
                         break
                     self.wfile.write(chunk)
+                    self.wfile.flush()
         except (OSError, http.client.HTTPException, ValueError):
             if not response_started:
                 try:
@@ -360,9 +424,51 @@ class EgressProxyHandler(BaseHTTPRequestHandler):
             upstream.close()
             self.close_connection = True
 
+    def _read_chunked_request_body(self) -> bytes | None:
+        chunks = bytearray()
+        while True:
+            size_line = self.rfile.readline(4096)
+            if not size_line:
+                return None
+            if not size_line.endswith(b"\r\n"):
+                raise ValueError("invalid chunk size")
+            raw_size = size_line[:-2].split(b";", 1)[0].strip()
+            if not raw_size:
+                raise ValueError("invalid chunk size")
+            try:
+                size = int(raw_size, 16)
+            except ValueError as exc:
+                raise ValueError("invalid chunk size") from exc
+            if size < 0:
+                raise ValueError("invalid chunk size")
+            if size == 0:
+                while True:
+                    trailer = self.rfile.readline(4096)
+                    if not trailer:
+                        return None
+                    if trailer == b"\r\n":
+                        return bytes(chunks)
+            if len(chunks) + size > MAX_REQUEST_BODY:
+                raise ValueError("body too large")
+            data = self.rfile.read(size)
+            if len(data) != size:
+                return None
+            if self.rfile.read(2) != b"\r\n":
+                raise ValueError("invalid chunk terminator")
+            chunks.extend(data)
+
     def _read_request_body(self) -> bytes | None:
-        if self.headers.get("Transfer-Encoding") is not None:
-            raise ValueError("transfer encoding is not supported")
+        transfer_encodings = self.headers.get_all("Transfer-Encoding", [])
+        if transfer_encodings:
+            tokens = [
+                token.strip().lower()
+                for value in transfer_encodings
+                for token in value.split(",")
+                if token.strip()
+            ]
+            if tokens != ["chunked"]:
+                raise ValueError("transfer encoding is not supported")
+            return self._read_chunked_request_body()
         lengths = self.headers.get_all("Content-Length", [])
         if not lengths:
             return b""
@@ -405,6 +511,7 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--port", type=int, required=True)
     parser.add_argument("--allowlist", required=True)
+    parser.add_argument("--host-header", action="append", default=[])
     args = parser.parse_args(argv)
     if not 1 <= args.port <= 65535:
         parser.error("--port must be between 1 and 65535")
@@ -412,8 +519,15 @@ def main(argv: list[str] | None = None) -> int:
         allowlist = load_allowlist(args.allowlist)
     except (OSError, ValueError, json.JSONDecodeError) as exc:
         parser.error(f"cannot load allowlist: {exc}")
+    host_headers: dict[tuple[str, int], str] = {}
+    for spec in args.host_header:
+        try:
+            target, header = parse_host_header_override(spec)
+        except DestinationError as exc:
+            parser.error(f"invalid --host-header {spec!r}: {exc}")
+        host_headers[target] = header
 
-    server = EgressProxyServer(("0.0.0.0", args.port), allowlist)
+    server = EgressProxyServer(("0.0.0.0", args.port), allowlist, host_headers=host_headers)
     try:
         server.serve_forever()
     except KeyboardInterrupt:

@@ -144,9 +144,9 @@ Metric/scoring regression tests: `python3 -m unittest discover -s tests`.
   33,554,432-byte fault filesystem and 50,331,648-byte oversized write.
 - Go standard library only. No new dependencies, no Node/Playwright, no
   network at build or test time.
-- The agent image pins Ubuntu 24.04, OpenCode 2.2.5 and the distro Go
-  toolchain. Changing the Go image requires rebuilding and rerunning the
-  reference.
+- The agent image pins Ubuntu 24.04, OpenCode 2.6.6 and the distro Go
+  toolchain. Host preflight requires OpenCode >= 2.0 (v1 is unsupported).
+  Changing the Go image requires rebuilding and rerunning the reference.
 - `.dockerignore` must exclude `.private-eval/`, historical evaluator paths,
   run directories and generated result files from every public image build
   context. `docker/evaluator.Dockerfile` uses a named `tests` build context

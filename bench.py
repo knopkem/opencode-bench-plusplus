@@ -77,6 +77,14 @@ SDK_ENDPOINTS = {
     "@ai-sdk/xai": "https://api.x.ai",
     "@openrouter/ai-sdk-provider": "https://openrouter.ai",
 }
+# OpenCode's built-in local providers use fixed loopback defaults when no
+# baseURL is explicitly configured in opencode.json.
+BUILTIN_LOCAL_PROVIDER_ENDPOINTS = {
+    "ollama": "http://127.0.0.1:11434",
+    "lmstudio": "http://127.0.0.1:1234",
+    "vllm": "http://127.0.0.1:8000",
+}
+ENDPOINT_CONFIG_KEYS = ("baseurl", "base_url", "api")
 EVALUATION_SOURCE_SUFFIXES = (
     "github.com",
     "githubusercontent.com",
@@ -91,10 +99,13 @@ PROTECTED_AGENT_ENV = {
     "HTTPS_PROXY",
     "NO_PROXY",
     "OPENCODE_BENCH_MODEL",
+    "OPENCODE_BENCH_PURE",
     "OPENCODE_BENCH_VARIANT",
     "OPENCODE_CONFIG_CONTENT",
     "XDG_CONFIG_HOME",
 }
+AGENT_NO_PROXY = "127.0.0.1,::1,localhost"
+MIN_OPENCODE_MAJOR = 2
 
 PUBLIC_AGENT_IMAGE = "ghcr.io/knopkem/opencode-bench-plusplus-agent:edge"
 PUBLIC_EVAL_IMAGE = "ghcr.io/knopkem/opencode-bench-plusplus-eval:edge"
@@ -559,7 +570,46 @@ def config_env(config_dir: Path | None) -> dict[str, str]:
     return env
 
 
+def parse_opencode_version(text: str) -> tuple[int, ...] | None:
+    match = re.search(r"\bv?(\d+)\.(\d+)(?:\.(\d+))?\b", text)
+    if not match:
+        return None
+    parts = [int(match.group(1)), int(match.group(2))]
+    if match.group(3) is not None:
+        parts.append(int(match.group(3)))
+    return tuple(parts)
+
+
+def require_opencode_v2() -> tuple[int, ...]:
+    try:
+        proc = subprocess.run(
+            [OPENCODE, "--version"],
+            capture_output=True,
+            text=True,
+            timeout=15,
+            check=False,
+        )
+    except FileNotFoundError:
+        sys.exit(f"error: {OPENCODE} not found on PATH")
+    except subprocess.TimeoutExpired:
+        sys.exit("error: `opencode --version` timed out")
+    output = f"{proc.stdout}\n{proc.stderr}".strip()
+    if proc.returncode != 0:
+        sys.exit(f"error: `opencode --version` failed:\n{output}")
+    version = parse_opencode_version(output)
+    if version is None:
+        sys.exit(f"error: could not parse OpenCode version from: {output!r}")
+    if version[0] < MIN_OPENCODE_MAJOR:
+        found = ".".join(str(part) for part in version)
+        sys.exit(
+            f"error: host opencode {found} is unsupported; "
+            f"OpenCode >= {MIN_OPENCODE_MAJOR}.0 is required"
+        )
+    return version
+
+
 def list_models(provider: str | None = None, config_dir: Path | None = None) -> list[str]:
+    require_opencode_v2()
     try:
         proc = subprocess.run(
             [OPENCODE, "models"],
@@ -624,44 +674,44 @@ def resolve_config_dir(explicit: str | None, run_dir: Path) -> Path:
     sys.exit("error: could not find the OpenCode config directory; pass --config")
 
 
+def _deep_merge_dict(base: dict, overlay: dict) -> dict:
+    merged = dict(base)
+    for key, value in overlay.items():
+        if isinstance(value, dict) and isinstance(merged.get(key), dict):
+            merged[key] = _deep_merge_dict(merged[key], value)
+        else:
+            merged[key] = value
+    return merged
+
+
 def load_config_info(config_dir: Path | None = None) -> dict:
-    """Return effective OpenCode config without printing its secret values."""
-    env = config_env(config_dir)
-    # `--standalone` is not accepted by every opencode CLI (older 1.x builds print
-    # usage and exit 1), and this call feeds a fail-closed allowlist decision, so
-    # try the flag and fall back to the plain subcommand before giving up.
-    for argv in (
-        [OPENCODE, "debug", "config", "--standalone"],
-        [OPENCODE, "debug", "config"],
-    ):
-        try:
-            proc = subprocess.run(
-                argv,
-                capture_output=True,
-                text=True,
-                timeout=15,
-                env=env,
-                check=False,
-            )
-            sources = json.loads(proc.stdout)
-        except (json.JSONDecodeError, OSError, subprocess.TimeoutExpired):
-            continue
-        # opencode >= 2 prints a list of sources each carrying an "info" object;
-        # older builds print one flat config object instead.
-        if isinstance(sources, dict):
-            return sources
-        info: dict = {}
-        for source in sources:
-            if isinstance(source, dict) and isinstance(source.get("info"), dict):
-                info.update(source["info"])
-        if info:
-            return info
-    return {}
+    """Return effective OpenCode 2 config without printing its secret values."""
+    try:
+        proc = subprocess.run(
+            [OPENCODE, "debug", "config", "--standalone"],
+            capture_output=True,
+            text=True,
+            timeout=15,
+            env=config_env(config_dir),
+            check=False,
+        )
+        if proc.returncode != 0:
+            return {}
+        sources = json.loads(proc.stdout)
+    except (json.JSONDecodeError, OSError, subprocess.TimeoutExpired):
+        return {}
+    if not isinstance(sources, list):
+        return {}
+    info: dict = {}
+    for source in sources:
+        if isinstance(source, dict) and isinstance(source.get("info"), dict):
+            info = _deep_merge_dict(info, source["info"])
+    return info
 
 
 def load_model_entry(model: str, config_dir: Path | None = None) -> dict | None:
     info = load_config_info(config_dir)
-    providers = info.get("providers") or info.get("provider") or {}
+    providers = info.get("providers") or {}
     provider, _, model_id = model.partition("/")
     return (providers.get(provider) or {}).get("models", {}).get(model_id)
 
@@ -776,6 +826,161 @@ def loopback_host(host: str) -> bool:
         return host == "localhost" or host.endswith(".localhost")
 
 
+def rewrite_loopback_url(value: str) -> str | None:
+    """Rewrite a loopback http(s) URL to host.docker.internal, or return None."""
+    text = value.strip()
+    if not text:
+        return None
+    try:
+        parsed = urllib.parse.urlsplit(text)
+        port = parsed.port
+    except ValueError:
+        return None
+    if parsed.scheme not in ("http", "https") or not parsed.hostname:
+        return None
+    if parsed.username is not None or parsed.password is not None:
+        return None
+    host = parsed.hostname.rstrip(".").lower()
+    if not loopback_host(host):
+        return None
+    netloc = f"host.docker.internal:{port}" if port is not None else "host.docker.internal"
+    return urllib.parse.urlunsplit(
+        (parsed.scheme, netloc, parsed.path, parsed.query, parsed.fragment)
+    )
+
+
+def _loopback_url_overrides(
+    node: object, *, skip_keys: frozenset[str] = frozenset()
+) -> dict:
+    """Extract only loopback endpoint fields rewritten for host-gateway routing."""
+    if not isinstance(node, dict):
+        return {}
+    out: dict = {}
+    for key, item in node.items():
+        if key in skip_keys:
+            continue
+        if key.lower() in ENDPOINT_CONFIG_KEYS and isinstance(item, str):
+            rewritten = rewrite_loopback_url(item)
+            if rewritten is not None:
+                out[key] = rewritten
+        elif isinstance(item, dict):
+            nested = _loopback_url_overrides(item)
+            if nested:
+                out[key] = nested
+    return out
+
+
+def _provider_config_entry(info: dict, provider_name: str) -> dict | None:
+    providers = info.get("providers")
+    if isinstance(providers, dict) and isinstance(providers.get(provider_name), dict):
+        return providers[provider_name]
+    return None
+
+
+def _fallback_provider_endpoints(provider_name: str, config_dir: Path) -> list[str]:
+    found: list[str] = []
+    metadata = load_models_dev(config_dir).get(provider_name) or {}
+    if isinstance(metadata, dict):
+        api = metadata.get("api")
+        if isinstance(api, str) and api.startswith(("http://", "https://")):
+            found.append(api)
+        sdk_endpoint = SDK_ENDPOINTS.get(str(metadata.get("npm") or ""))
+        if sdk_endpoint and sdk_endpoint not in found:
+            found.append(sdk_endpoint)
+    builtin = BUILTIN_LOCAL_PROVIDER_ENDPOINTS.get(provider_name)
+    if builtin and not found:
+        found.append(builtin)
+    return found
+
+
+def loopback_config_overrides(model: str, config_dir: Path) -> dict:
+    """Build minimal OPENCODE_CONFIG_CONTENT overrides for loopback model endpoints.
+
+    OpenCode 2 unconditionally appends 127.0.0.1/localhost/::1 to NO_PROXY on
+    startup, so loopback provider URLs bypass HTTP_PROXY unless rewritten to
+    host.docker.internal inside the effective config.
+    """
+    info = load_config_info(config_dir)
+    provider_name, _, model_id = model.partition("/")
+    provider = _provider_config_entry(info, provider_name)
+    if provider is not None:
+        provider_without_models = {k: v for k, v in provider.items() if k != "models"}
+        selected = (provider.get("models") or {}).get(model_id) or {}
+        configured = configured_base_urls([provider_without_models, selected])
+        if configured:
+            override = _loopback_url_overrides(provider, skip_keys=frozenset({"models"}))
+            models = provider.get("models")
+            if isinstance(models, dict) and model_id in models:
+                model_override = _loopback_url_overrides(models[model_id])
+                if model_override:
+                    override["models"] = {model_id: model_override}
+            return {"providers": {provider_name: override}} if override else {}
+
+    for endpoint in _fallback_provider_endpoints(provider_name, config_dir):
+        rewritten = rewrite_loopback_url(endpoint)
+        if rewritten is not None:
+            return {"providers": {provider_name: {"settings": {"baseURL": rewritten}}}}
+    return {}
+
+
+def loopback_host_headers(model: str, config_dir: Path) -> dict[str, str]:
+    """Map host.docker.internal:port to the original loopback HTTP Host header.
+
+    Local model servers commonly validate the HTTP Host header against loopback
+    names (127.0.0.1/localhost) to defend against DNS rebinding, so the egress
+    proxy restores the configured loopback Host header when forwarding to the
+    host gateway.
+    """
+    info = load_config_info(config_dir)
+    provider_name, _, model_id = model.partition("/")
+    provider = _provider_config_entry(info, provider_name)
+    endpoints: list[str] = []
+    if provider is not None:
+        provider_without_models = {k: v for k, v in provider.items() if k != "models"}
+        selected = (provider.get("models") or {}).get(model_id) or {}
+        endpoints = configured_base_urls([provider_without_models, selected])
+    if not endpoints:
+        endpoints = _fallback_provider_endpoints(provider_name, config_dir)
+
+    headers: dict[str, str] = {}
+    for endpoint in endpoints:
+        try:
+            parsed = urllib.parse.urlsplit(endpoint.strip())
+            port = parsed.port
+        except ValueError:
+            continue
+        if parsed.scheme != "http" or not parsed.hostname:
+            continue
+        if parsed.username is not None or parsed.password is not None:
+            continue
+        host = parsed.hostname.rstrip(".").lower()
+        if not loopback_host(host):
+            continue
+        effective_port = port or 80
+        display_host = f"[{host}]" if ":" in host else host
+        header = display_host if effective_port == 80 else f"{display_host}:{effective_port}"
+        headers.setdefault(f"host.docker.internal:{effective_port}", header)
+    return headers
+
+
+def agent_config_content(
+    overrides: dict | None = None, *, pure: bool = False
+) -> str:
+    """Serialize OPENCODE_CONFIG_CONTENT with benchmark defaults and optional overrides."""
+    config: dict = {
+        "permissions": [
+            {"action": "webfetch", "resource": "*", "effect": "deny"},
+            {"action": "websearch", "resource": "*", "effect": "deny"},
+        ],
+        "websearch": False,
+    }
+    if pure:
+        config["plugins"] = []
+    if overrides:
+        config.update(overrides)
+    return json.dumps(config, separators=(",", ":"))
+
+
 def add_endpoint(allowlist: dict[str, list[int]], value: str) -> None:
     host, port = parse_endpoint(value)
     ports = allowlist.setdefault(host, [])
@@ -789,7 +994,7 @@ def configured_base_urls(value: object) -> list[str]:
     found: list[str] = []
     if isinstance(value, dict):
         for key, item in value.items():
-            if key.lower() in ("baseurl", "api") and isinstance(item, str):
+            if key.lower() in ENDPOINT_CONFIG_KEYS and isinstance(item, str):
                 if item.startswith(("http://", "https://")):
                     found.append(item)
             elif isinstance(item, (dict, list)):
@@ -837,27 +1042,27 @@ def resolve_agent_allowlist(
     allowlist = {host: list(ports) for host, ports in OPENCODE_INFRA_ENDPOINTS.items()}
     discovered: list[str] = []
     info = load_config_info(config_dir)
-    providers = info.get("providers") or info.get("provider") or {}
+    providers = info.get("providers") or {}
     provider_name, _, model_id = model.partition("/")
     provider = providers.get(provider_name) or {}
     if isinstance(provider, dict):
-        discovered.extend(configured_base_urls(provider))
+        provider_without_models = {k: v for k, v in provider.items() if k != "models"}
+        discovered.extend(configured_base_urls(provider_without_models))
         selected = (provider.get("models") or {}).get(model_id) or {}
         discovered.extend(configured_base_urls(selected))
 
     if not discovered:
-        metadata = load_models_dev(config_dir).get(provider_name) or {}
-        if isinstance(metadata, dict):
-            api = metadata.get("api")
-            if isinstance(api, str) and api.startswith(("http://", "https://")):
-                discovered.append(api)
-            sdk_endpoint = SDK_ENDPOINTS.get(str(metadata.get("npm") or ""))
-            if sdk_endpoint:
-                discovered.append(sdk_endpoint)
+        discovered.extend(_fallback_provider_endpoints(provider_name, config_dir))
 
     for value in discovered:
         try:
-            add_endpoint(allowlist, value)
+            host, port = parse_endpoint(value)
+            if loopback_host(host):
+                host = "host.docker.internal"
+            ports = allowlist.setdefault(host, [])
+            if port not in ports:
+                ports.append(port)
+                ports.sort()
         except ValueError:
             # An unrelated malformed provider field must not disable validation of
             # an explicitly supplied endpoint below.
@@ -926,8 +1131,6 @@ def agent_command(args: argparse.Namespace) -> str:
     ]
     if args.agent:
         parts.append(f"--agent {shlex.quote(args.agent)}")
-    if args.pure:
-        parts.append("--pure")
     parts.append('"$(cat /work/PROMPT.md)"')
     return " ".join(parts)
 
@@ -1132,10 +1335,31 @@ def read_session_metrics(data_dir: Path, wall_s: float) -> dict:
         if "session_message" not in tables:
             connection.close()
             return result
+        message_columns = {
+            str(row[1])
+            for row in connection.execute("pragma table_info(session_message)")
+        }
+        has_message_id = "id" in message_columns
+        select_id = "id" if has_message_id else "NULL"
         rows = connection.execute(
-            "select type, seq, time_created, data from session_message "
+            f"select {select_id}, type, seq, time_created, data from session_message "
             "order by time_created, seq"
         ).fetchall()
+        parts_by_message: dict[str, list[tuple[dict, int]]] = {}
+        if "session_part" in tables and has_message_id:
+            part_rows = connection.execute(
+                "select message_id, time_created, data from session_part "
+                "order by message_id, ordinal"
+            ).fetchall()
+            for message_id, part_created, raw_part in part_rows:
+                try:
+                    block = json.loads(raw_part)
+                except (TypeError, json.JSONDecodeError):
+                    continue
+                if isinstance(block, dict):
+                    parts_by_message.setdefault(str(message_id), []).append(
+                        (block, int(part_created or 0))
+                    )
     except sqlite3.Error:
         connection.close()
         return result
@@ -1150,7 +1374,7 @@ def read_session_metrics(data_dir: Path, wall_s: float) -> dict:
         tool_totals = {"shell": 0.0, "write": 0.0, "read": 0.0, "other": 0.0}
         request_tokens: list[int] = []
 
-        for message_type, _seq, row_created, raw in rows:
+        for message_id, message_type, _seq, row_created, raw in rows:
             try:
                 data = json.loads(raw)
             except (TypeError, json.JSONDecodeError):
@@ -1222,12 +1446,20 @@ def read_session_metrics(data_dir: Path, wall_s: float) -> dict:
                 )
             total_agent += max(0, completed - created) / 1000.0
 
+            inline_blocks = [
+                (block, 0)
+                for block in (data.get("content") or [])
+                if isinstance(block, dict)
+            ]
+            blocks = inline_blocks or (
+                parts_by_message.get(str(message_id), [])
+                if message_id is not None
+                else []
+            )
             timed: list[tuple[int, dict, dict]] = []
-            for block in data.get("content") or []:
-                if not isinstance(block, dict):
-                    continue
+            for block, part_created in blocks:
                 block_time = block.get("time") or {}
-                start = int(block_time.get("created") or 0)
+                start = int(block_time.get("created") or part_created or 0)
                 if start:
                     timed.append((start, block_time, block))
             if not timed:
@@ -1619,6 +1851,7 @@ def start_egress_proxy(
     run_dir: Path,
     allowlist: dict[str, list[int]],
     dry_run: bool,
+    host_headers: dict[str, str] | None = None,
 ) -> dict:
     """Start a trusted proxy with a route out; the agent gets only an internal net."""
     suffix = uuid.uuid4().hex[:8]
@@ -1656,6 +1889,8 @@ def start_egress_proxy(
         "--allowlist",
         "/run/egress-allowlist.json",
     ]
+    for target, header in sorted((host_headers or {}).items()):
+        launch += ["--host-header", f"{target}={header}"]
     connect = [engine, "network", "connect", "--alias", "egress-proxy", network, proxy]
     if dry_run:
         for command in (create, launch, connect):
@@ -1764,9 +1999,18 @@ def start_agent(
     env_names: set[str],
     allowlist: dict[str, list[int]],
     args: argparse.Namespace,
+    config_overrides: dict | None = None,
+    host_headers: dict[str, str] | None = None,
 ) -> dict:
     agent_image = getattr(args, "agent_image", args.image)
-    egress = start_egress_proxy(args.engine, agent_image, run_dir, allowlist, args.dry_run)
+    egress = start_egress_proxy(
+        args.engine,
+        agent_image,
+        run_dir,
+        allowlist,
+        args.dry_run,
+        host_headers=host_headers,
+    )
     name = f"opencode-bench-{slug(provider_of(model))}-{uuid.uuid4().hex[:8]}"
     log_path = run_dir / "agent.log"
     command = [
@@ -1801,12 +2045,14 @@ def start_agent(
         "-e",
         "https_proxy=http://egress-proxy:8080",
         "-e",
-        "NO_PROXY=localhost,127.0.0.1,::1",
+        f"NO_PROXY={AGENT_NO_PROXY}",
         "-e",
-        "no_proxy=localhost,127.0.0.1,::1",
+        f"no_proxy={AGENT_NO_PROXY}",
         "-e",
-        'OPENCODE_CONFIG_CONTENT={"permission":{"webfetch":"deny","websearch":"deny"},"websearch":false}',
+        f"OPENCODE_CONFIG_CONTENT={agent_config_content(config_overrides, pure=bool(getattr(args, 'pure', False)))}",
     ]
+    if getattr(args, "pure", False):
+        command += ["-e", "OPENCODE_BENCH_PURE=1"]
     if args.variant:
         command += ["-e", f"OPENCODE_BENCH_VARIANT={args.variant}"]
     for key in sorted(env_names):
@@ -2965,6 +3211,8 @@ def run_one(model: str, *, rep: int, args: argparse.Namespace, variant: str | No
     variant_label = variant or "default"
     thinking, effort = model_thinking(model, variant, config_dir)
     allowlist = resolve_agent_allowlist(model, config_dir, args.allow_host)
+    config_overrides = loopback_config_overrides(model, config_dir)
+    host_headers = loopback_host_headers(model, config_dir)
     run_args = argparse.Namespace(**vars(args))
     run_args.variant = variant
     print(f"run {run_id}")
@@ -2984,6 +3232,8 @@ def run_one(model: str, *, rep: int, args: argparse.Namespace, variant: str | No
         env_names=env_names,
         allowlist=allowlist,
         args=run_args,
+        config_overrides=config_overrides,
+        host_headers=host_headers,
     )
     steps = count_agent_steps(run_dir / "agent.log")
     metrics = compute_metrics(run_dir / "agent.log", data_dir, float(agent["wall_s"]))
@@ -3402,6 +3652,13 @@ def cmd_check(args: argparse.Namespace) -> int:
                 )
             else:
                 versions = smoke.stdout.strip().replace("\n", ", ")
+                first_line = smoke.stdout.splitlines()[0] if smoke.stdout.splitlines() else ""
+                image_oc = parse_opencode_version(first_line)
+                if image_oc is None or image_oc[0] < MIN_OPENCODE_MAJOR:
+                    problems.append(
+                        f"agent image OpenCode version is unsupported ({first_line!r}); "
+                        f"OpenCode >= {MIN_OPENCODE_MAJOR}.0 is required"
+                    )
                 fs = manifest["limits"]["fault_fs_bytes"]
                 probe = [
                     args.engine,
@@ -3833,34 +4090,20 @@ def cmd_status(args: argparse.Namespace) -> int:
 
     # Best-effort live engine status. This is optional and provider-specific;
     # a missing /status endpoint is not an error.
-    try:
-        provider = provider_of(model)
-        proc = subprocess.run(
-            [OPENCODE, "debug", "config"],
-            capture_output=True,
-            text=True,
-            timeout=15,
-            check=False,
-        )
-        sources = json.loads(proc.stdout)
-        info: dict = {}
-        for source in sources:
-            if isinstance(source.get("info"), dict):
-                info.update(source["info"])
-        providers = info.get("providers") or info.get("provider") or {}
-        entry = providers.get(provider) or {}
-        settings = entry.get("settings") or entry.get("options") or {}
-        base = settings.get("baseURL")
-        if base:
-            root = re.sub(r"/v1/?$", "", str(base).rstrip("/"))
-            try:
-                with urllib.request.urlopen(f"{root}/status", timeout=3) as response:
-                    payload = response.read().decode("utf-8", errors="replace")
-                print(f"engine     {payload[:600]}")
-            except Exception as exc:  # noqa: BLE001 - status is best effort
-                print(f"engine     no /status endpoint ({exc})")
-    except (json.JSONDecodeError, OSError, subprocess.TimeoutExpired):
-        pass
+    provider = provider_of(model)
+    info = load_config_info()
+    providers = info.get("providers") or {}
+    entry = providers.get(provider) or {}
+    settings = entry.get("settings") or {}
+    base = settings.get("baseURL")
+    if base:
+        root = re.sub(r"/v1/?$", "", str(base).rstrip("/"))
+        try:
+            with urllib.request.urlopen(f"{root}/status", timeout=3) as response:
+                payload = response.read().decode("utf-8", errors="replace")
+            print(f"engine     {payload[:600]}")
+        except Exception as exc:  # noqa: BLE001 - status is best effort
+            print(f"engine     no /status endpoint ({exc})")
 
     print("")
     print("agent log tail:")

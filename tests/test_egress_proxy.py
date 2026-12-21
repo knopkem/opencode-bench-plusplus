@@ -72,6 +72,19 @@ class ParsingTests(unittest.TestCase):
         self.assertFalse(egress_proxy.destination_allowed(allowlist, "other.openai.com", 443))
         self.assertTrue(egress_proxy.destination_allowed(allowlist, "2001:db8::1", 8443))
 
+    def test_loopback_routes_to_host_gateway_only_on_approved_port(self):
+        allowlist = {"host.docker.internal": frozenset({8080})}
+        self.assertEqual(
+            egress_proxy.upstream_host_for(allowlist, "127.0.0.1", 8080),
+            "host.docker.internal",
+        )
+        self.assertEqual(
+            egress_proxy.upstream_host_for(allowlist, "localhost", 8080),
+            "host.docker.internal",
+        )
+        self.assertIsNone(egress_proxy.upstream_host_for(allowlist, "127.0.0.1", 8081))
+        self.assertIsNone(egress_proxy.upstream_host_for(allowlist, "api.example.com", 8080))
+
     def test_connect_requires_an_explicit_port_and_handles_ipv6(self):
         self.assertEqual(
             egress_proxy.parse_connect_target("Example.COM:443"),
@@ -94,6 +107,28 @@ class ParsingTests(unittest.TestCase):
             egress_proxy.parse_http_target("http://user:password@example.com/private")
         with self.assertRaises(egress_proxy.DestinationError):
             egress_proxy.parse_http_target("https://example.com/")
+
+    def test_host_header_override_parsing(self):
+        self.assertEqual(
+            egress_proxy.parse_host_header_override("host.docker.internal:8000=127.0.0.1:8000"),
+            (("host.docker.internal", 8000), "127.0.0.1:8000"),
+        )
+        self.assertEqual(
+            egress_proxy.parse_host_header_override("host.docker.internal:80=localhost"),
+            (("host.docker.internal", 80), "localhost"),
+        )
+        self.assertEqual(
+            egress_proxy.parse_host_header_override("host.docker.internal:8000=[::1]:8000"),
+            (("host.docker.internal", 8000), "[::1]:8000"),
+        )
+        for bad in (
+            "host.docker.internal=127.0.0.1",
+            "host.docker.internal:8000=127.0.0.1:8000/path",
+            "host.docker.internal:8000=user@127.0.0.1:8000",
+            "host.docker.internal:8000=127.0.0.1:8000\r\nX-Inject: 1",
+        ):
+            with self.subTest(bad=bad), self.assertRaises(egress_proxy.DestinationError):
+                egress_proxy.parse_host_header_override(bad)
 
 
 class ProxyTests(unittest.TestCase):
@@ -181,6 +216,98 @@ class ProxyTests(unittest.TestCase):
         origin_request = self.origin.server.requests[-1]
         self.assertEqual(origin_request[1], secret_path)
         self.assertEqual(origin_request[3]["Authorization"], "Bearer authorization-secret")
+
+    def test_host_header_override_is_sent_to_upstream(self):
+        proxy = RunningServer(
+            egress_proxy.EgressProxyServer(
+                ("127.0.0.1", 0),
+                {"127.0.0.1": frozenset({self.origin.port})},
+                host_headers={("127.0.0.1", self.origin.port): f"localhost:{self.origin.port}"},
+            )
+        )
+        try:
+            with contextlib.redirect_stdout(io.StringIO()):
+                connection = http.client.HTTPConnection("127.0.0.1", proxy.port, timeout=3)
+                try:
+                    connection.request("GET", f"http://127.0.0.1:{self.origin.port}/v1/models")
+                    response = connection.getresponse()
+                    self.assertEqual(response.status, 200)
+                    response.read()
+                finally:
+                    connection.close()
+        finally:
+            proxy.close()
+        self.assertEqual(
+            self.origin.server.requests[-1][3]["Host"],
+            f"localhost:{self.origin.port}",
+        )
+
+    def test_chunked_request_body_is_forwarded(self):
+        raw_request = (
+            f"POST http://127.0.0.1:{self.origin.port}/v1/chat/completions HTTP/1.1\r\n"
+            f"Host: 127.0.0.1:{self.origin.port}\r\n"
+            "Transfer-Encoding: chunked\r\n"
+            "Connection: close\r\n\r\n"
+            "5\r\nhello\r\n"
+            "6\r\n world\r\n"
+            "0\r\n\r\n"
+        ).encode("ascii")
+        with contextlib.redirect_stdout(io.StringIO()):
+            with socket.create_connection(("127.0.0.1", self.proxy.port), timeout=3) as client:
+                client.settimeout(3)
+                client.sendall(raw_request)
+                response = self.read_until_close(client)
+        self.assertTrue(response.startswith(b"HTTP/1.1 200"))
+        self.assertTrue(response.endswith(b"POST:hello world"))
+        self.assertEqual(self.origin.server.requests[-1][2], b"hello world")
+
+    def test_streaming_response_flushes_chunks_immediately(self):
+        release_second_chunk = threading.Event()
+
+        class StreamHandler(BaseHTTPRequestHandler):
+            protocol_version = "HTTP/1.1"
+
+            def log_message(self, format, *args):
+                pass
+
+            def do_GET(self):
+                self.send_response(200)
+                self.send_header("Content-Type", "text/event-stream")
+                self.send_header("Transfer-Encoding", "chunked")
+                self.end_headers()
+                first = b"data: first\n\n"
+                self.wfile.write(f"{len(first):x}\r\n".encode() + first + b"\r\n")
+                self.wfile.flush()
+                release_second_chunk.wait(timeout=3)
+                second = b"data: second\n\n"
+                self.wfile.write(f"{len(second):x}\r\n".encode() + second + b"\r\n")
+                self.wfile.write(b"0\r\n\r\n")
+                self.wfile.flush()
+
+        stream_origin = RunningServer(ThreadingHTTPServer(("127.0.0.1", 0), StreamHandler))
+        stream_proxy = RunningServer(
+            egress_proxy.EgressProxyServer(
+                ("127.0.0.1", 0),
+                {"127.0.0.1": frozenset({stream_origin.port})},
+            )
+        )
+        try:
+            with contextlib.redirect_stdout(io.StringIO()):
+                connection = http.client.HTTPConnection("127.0.0.1", stream_proxy.port, timeout=3)
+                try:
+                    connection.request("GET", f"http://127.0.0.1:{stream_origin.port}/stream")
+                    response = connection.getresponse()
+                    first_chunk = response.read1(4096)
+                    self.assertIn(b"data: first", first_chunk)
+                    release_second_chunk.set()
+                    rest = response.read()
+                    self.assertIn(b"data: second", rest)
+                finally:
+                    connection.close()
+        finally:
+            release_second_chunk.set()
+            stream_proxy.close()
+            stream_origin.close()
 
     def test_denied_connect_returns_403_without_contact(self):
         denied_port = self.origin.port + 1
