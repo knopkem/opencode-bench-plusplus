@@ -141,9 +141,14 @@ parameters use ordinary URL query decoding.
 | `DELETE /b/k?uploadId=U` | 204 | Abort, empty body |
 
 Object operations on an absent bucket return 404. GET/HEAD of an absent key
-return 404. Multipart routing takes precedence over ordinary object routing;
-invalid/combined multipart action parameters return 400. Unsupported methods
-return 405. Part numbers are decimal integers from 1 through 10000 inclusive.
+return 404. Multipart routing takes precedence over ordinary object routing.
+For any object request carrying at least one multipart parameter (`uploads`,
+`uploadId`, or `partNumber`), validate the complete multipart shape — both
+the parameter set and the HTTP method — before ordinary routing or generic
+method handling. If that shape does not exactly match one of the supported
+multipart request shapes above, return 400; do not return 405. Return 405
+only for an unsupported method on a request that carries no multipart
+parameters. Part numbers are decimal integers from 1 through 10000 inclusive.
 Malformed completion XML or an empty part list returns 400 without mutation.
 The `batch` query parameter is valid only as `POST` on a bucket path; `batch`
 combined with any listing or multipart parameter, or present on an object
